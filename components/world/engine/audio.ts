@@ -1,0 +1,801 @@
+/**
+ * Sound for SHOBOT's About world, synthesised live with the Web Audio API (no audio files, no downloads):
+ *  - a chill generative music loop (pads, bass, plucks, a wandering marimba-ish melody, soft shaker)
+ *  - a revving engine that follows speed / throttle / boost, wind and tyre squeal
+ *  - horn, bumps (wall / crate / ball / cone / pin / landing), jump whoosh, station chimes, birdsong
+ * Browsers only allow audio after a gesture, so everything starts on the first key press or tap.
+ * Muting suspends the audio context entirely, so a muted world costs nothing.
+ */
+
+export type BumpKind = "wall" | "crate" | "ball" | "cone" | "pin" | "land" | "tree" | "metal" | "stone" | "wood" | "splash" | "brick" | "lamp" | "blast";
+
+export interface EngineState {
+  /** ground speed in world units / s */
+  speed: number;
+  throttle: number;
+  boosting: boolean;
+  airborne: boolean;
+  /** 0..1 sideways slip */
+  skid: number;
+  /** engine speed 0..1.05 (follows the gearbox) and the current gear */
+  rpm: number;
+  gear: number;
+  shifting: boolean;
+  /** wheel-spin / brake-lock / front and rear slip, all 0..1 */
+  spin: number;
+  lock: number;
+  slipF: number;
+  slipR: number;
+  /** 0 = tarmac, 1 = grass */
+  grass: number;
+  handbrake: boolean;
+  reversing: boolean;
+  /** 0..1: how deep in water the wheels are (wading hiss and spray) */
+  water?: number;
+  /** 0..1: how close the buggy is to the beach (waves rolling in) */
+  shore?: number;
+  /** 0..1: how far the world has turned to night (crickets) */
+  night?: number;
+  /** vertical speed of the body on its springs */
+  heaveV: number;
+  steer: number;
+}
+
+export interface WorldAudio {
+  /** call from a user gesture */
+  unlock(): void;
+  setMuted(muted: boolean): void;
+  readonly muted: boolean;
+  readonly active: boolean;
+  update(dt: number, s: EngineState): void;
+  horn(on: boolean): void;
+  /** pan -1..1 and near 0..1 place the sound relative to the car */
+  bump(kind: BumpKind, strength: number, pan?: number, near?: number): void;
+  jump(): void;
+  chime(index: number): void;
+  /** a bird call, placed in the stereo field; kind 0 = songbird, 1 = gull */
+  chirp(kind: number, pan?: number, near?: number): void;
+  /** a frog's croak (a quick rattle of pulses, then a lower one), placed in the stereo field */
+  croak(pan?: number, near?: number): void;
+  dispose(): void;
+}
+
+type Ctx = AudioContext;
+
+const NOTE = (midi: number) => 440 * Math.pow(2, (midi - 69) / 12);
+
+// C major 7 – A minor 7 – F major 7 – G sus: two bars each (chord tones as MIDI notes)
+const CHORDS: { root: number; tones: number[] }[] = [
+  { root: 36, tones: [60, 64, 67, 71] },
+  { root: 33, tones: [57, 60, 64, 67] },
+  { root: 41, tones: [57, 60, 64, 65] },
+  { root: 31, tones: [55, 60, 62, 65] },
+];
+const PENTA = [0, 2, 4, 7, 9]; // C D E G A
+const BPM = 88;
+const STEP = 60 / BPM / 4; // one 16th note
+
+export function createAudio(initiallyMuted: boolean): WorldAudio {
+  const Ctor: typeof AudioContext | undefined =
+    typeof window !== "undefined" ? window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext : undefined;
+
+  let ctx: Ctx | null = null;
+  let muted = initiallyMuted;
+  let unlocked = false;
+  let disposed = false;
+
+  // graph nodes (created on unlock)
+  let master!: GainNode;
+  let musicBus!: GainNode;
+  let sfxBus!: GainNode;
+  let lastChirp = 0;
+  let lastCroak = 0;
+  let cricketT = 0;
+  let noiseBuf!: AudioBuffer;
+  let engA!: OscillatorNode;
+  let engB!: OscillatorNode;
+  let engLP!: BiquadFilterNode;
+  let engAM!: GainNode;
+  let engLfo!: OscillatorNode;
+  let engLfoAmt!: GainNode;
+  let engOut!: GainNode;
+  let windG!: GainNode;
+  let windBP!: BiquadFilterNode;
+  let skidG!: GainNode;
+  let skidBP!: BiquadFilterNode;
+  let rollBP!: BiquadFilterNode;
+  let rollG!: GainNode;
+  let ambG!: GainNode;
+  let ambLP!: BiquadFilterNode;
+  let waterG!: GainNode;
+  let waterBP!: BiquadFilterNode;
+  let shoreG!: GainNode;
+  let shoreLP!: BiquadFilterNode;
+  let wavePh = 0;
+  let whistle!: OscillatorNode;
+  let whistleG!: GainNode;
+  let roarG!: GainNode;
+  let prevThr = 0, prevShift = false, prevHb = false, prevHeaveV = 0;
+  let beepT = 0, susT = 0, crunchAcc = 0, gust = 0;
+  let hornG!: GainNode;
+  let hornOn = false;
+
+  const lastBump: Record<string, number> = {};
+  let nextStep = 0;
+  let step = 0;
+  let timer = 0;
+  let birdT = 3;
+  let melodyIdx = 2;
+  let seed = 90210;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+    return ((seed >>> 0) % 100000) / 100000;
+  };
+
+  const env = (g: GainNode, t: number, peak: number, attack: number, decay: number) => {
+    g.gain.cancelScheduledValues(t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(peak, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+  };
+
+  const tone = (bus: AudioNode, type: OscillatorType, freq: number, t: number, peak: number, attack: number, decay: number, lp = 0, glideTo = 0) => {
+    if (!ctx) return;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (glideTo) o.frequency.exponentialRampToValueAtTime(glideTo, t + attack + decay);
+    env(g, t, peak, attack, decay);
+    let tail: AudioNode = g;
+    o.connect(g);
+    if (lp) {
+      const f = ctx.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.value = lp;
+      g.connect(f);
+      tail = f;
+    }
+    tail.connect(bus);
+    o.start(t);
+    o.stop(t + attack + decay + 0.05);
+  };
+
+  const noise = (bus: AudioNode, t: number, peak: number, dur: number, type: BiquadFilterType, freq: number, q = 0.7) => {
+    if (!ctx) return;
+    const s = ctx.createBufferSource();
+    s.buffer = noiseBuf;
+    s.loopStart = 0;
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.frequency.value = freq;
+    f.Q.value = q;
+    const g = ctx.createGain();
+    env(g, t, peak, 0.004, dur);
+    s.connect(f);
+    f.connect(g);
+    g.connect(bus);
+    s.start(t, rnd() * 0.8);
+    s.stop(t + dur + 0.06);
+  };
+
+  // ------------------------------------------------------------------------------------------------ music
+  const scheduleStep = (t: number, n: number) => {
+    if (!ctx) return;
+    const inBar = n % 16;
+    const chord = CHORDS[Math.floor(n / 32) % CHORDS.length];
+    const sw = inBar % 2 ? STEP * 0.18 : 0; // light swing on the off 16ths
+    const tt = t + sw;
+
+    // pad: re-voiced every chord change
+    if (n % 32 === 0) {
+      for (let i = 0; i < chord.tones.length; i++) {
+        const f = NOTE(chord.tones[i]);
+        tone(musicBus, "sine", f, t, 0.05, 1.1, 5.2, 1100);
+        tone(musicBus, "triangle", f * 1.003, t, 0.018, 1.3, 5.0, 900);
+      }
+    }
+    // bass on beats 1, "and of 2", 3
+    if (inBar === 0 || inBar === 6 || inBar === 8 || inBar === 14) {
+      const f = NOTE(chord.root + (inBar === 14 ? 7 : 0));
+      tone(musicBus, "triangle", f, tt, inBar === 0 ? 0.22 : 0.15, 0.012, 0.55, 520);
+    }
+    // soft kick on 1 and 3
+    if (inBar === 0 || inBar === 8) tone(musicBus, "sine", 120, tt, 0.2, 0.004, 0.2, 0, 42);
+    // shaker on every 8th, accent on the off-beats
+    if (inBar % 2 === 0) noise(musicBus, tt, inBar % 4 === 2 ? 0.05 : 0.028, 0.05, "highpass", 6500, 0.6);
+    // off-beat keys
+    if (inBar === 4 || inBar === 12 || inBar === 10) {
+      for (const k of [1, 2, 3]) tone(musicBus, "triangle", NOTE(chord.tones[k]), tt, 0.04, 0.006, 0.28, 1800);
+    }
+    // wandering marimba melody on pentatonic 8ths
+    if (inBar % 2 === 0 && rnd() < (inBar % 8 === 0 ? 0.7 : 0.36)) {
+      melodyIdx = Math.max(0, Math.min(9, melodyIdx + (rnd() < 0.5 ? -1 : 1) * (rnd() < 0.25 ? 2 : 1)));
+      const note = 72 + PENTA[melodyIdx % 5] + 12 * Math.floor(melodyIdx / 5) - 12;
+      const f = NOTE(note);
+      tone(musicBus, "sine", f, tt, 0.09, 0.004, 0.42);
+      tone(musicBus, "sine", f * 4, tt, 0.012, 0.002, 0.1);
+    }
+  };
+
+  const pump = () => {
+    if (!ctx || disposed || muted) return;
+    if (ctx.state !== "running") return;
+    if (nextStep < ctx.currentTime) nextStep = ctx.currentTime + 0.05;
+    while (nextStep < ctx.currentTime + 0.45) {
+      scheduleStep(nextStep, step);
+      step++;
+      nextStep += STEP;
+    }
+  };
+
+  // ------------------------------------------------------------------------------------------------ setup
+  const build = () => {
+    if (!Ctor) return false;
+    try {
+      ctx = new Ctor();
+    } catch {
+      ctx = null;
+      return false;
+    }
+    const c = ctx;
+    master = c.createGain();
+    master.gain.value = muted ? 0 : 0.85;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -16;
+    comp.ratio.value = 4;
+    comp.attack.value = 0.01;
+    comp.release.value = 0.2;
+    master.connect(comp);
+    comp.connect(c.destination);
+    musicBus = c.createGain();
+    musicBus.gain.value = 0.62;
+    musicBus.connect(master);
+    sfxBus = c.createGain();
+    sfxBus.gain.value = 0.9;
+    sfxBus.connect(master);
+
+    // shared white-noise buffer
+    const len = c.sampleRate * 2;
+    noiseBuf = c.createBuffer(1, len, c.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+
+    // engine: two detuned saws through a low-pass, chopped by a "putt-putt" LFO
+    engA = c.createOscillator();
+    engB = c.createOscillator();
+    engA.type = "sawtooth";
+    engB.type = "square";
+    engLP = c.createBiquadFilter();
+    engLP.type = "lowpass";
+    engLP.frequency.value = 380;
+    engLP.Q.value = 2.2;
+    engAM = c.createGain();
+    engAM.gain.value = 0.7;
+    engLfo = c.createOscillator();
+    engLfo.type = "sine";
+    engLfo.frequency.value = 12;
+    engLfoAmt = c.createGain();
+    engLfoAmt.gain.value = 0.28;
+    engLfo.connect(engLfoAmt);
+    engLfoAmt.connect(engAM.gain);
+    engOut = c.createGain();
+    engOut.gain.value = 0.0;
+    const engMix = c.createGain();
+    engMix.gain.value = 0.5;
+    engA.connect(engMix);
+    const bGain = c.createGain();
+    bGain.gain.value = 0.35;
+    engB.connect(bGain);
+    bGain.connect(engMix);
+    engMix.connect(engLP);
+    engLP.connect(engAM);
+    engAM.connect(engOut);
+    engOut.connect(sfxBus);
+    engA.start();
+    engB.start();
+    engLfo.start();
+
+    // wind
+    const wind = c.createBufferSource();
+    wind.buffer = noiseBuf;
+    wind.loop = true;
+    windBP = c.createBiquadFilter();
+    windBP.type = "bandpass";
+    windBP.frequency.value = 500;
+    windBP.Q.value = 0.5;
+    windG = c.createGain();
+    windG.gain.value = 0.015;
+    wind.connect(windBP);
+    windBP.connect(windG);
+    windG.connect(sfxBus);
+    wind.start();
+
+    // tyre squeal
+    const sq = c.createBufferSource();
+    sq.buffer = noiseBuf;
+    sq.loop = true;
+    const sqf = c.createBiquadFilter();
+    sqf.type = "bandpass";
+    sqf.frequency.value = 2300;
+    sqf.Q.value = 9;
+    skidBP = sqf;
+    skidG = c.createGain();
+    skidG.gain.value = 0;
+    sq.connect(sqf);
+    sqf.connect(skidG);
+    skidG.connect(sfxBus);
+    sq.start();
+
+    // tyre roll noise: pitch and loudness follow the speed and the surface
+    const rl = c.createBufferSource();
+    rl.buffer = noiseBuf;
+    rl.loop = true;
+    rollBP = c.createBiquadFilter();
+    rollBP.type = "bandpass";
+    rollBP.frequency.value = 500;
+    rollBP.Q.value = 0.7;
+    rollG = c.createGain();
+    rollG.gain.value = 0;
+    rl.connect(rollBP);
+    rollBP.connect(rollG);
+    rollG.connect(sfxBus);
+    rl.start();
+
+    // ambient breeze with slow gusts
+    const am = c.createBufferSource();
+    am.buffer = noiseBuf;
+    am.loop = true;
+    ambLP = c.createBiquadFilter();
+    ambLP.type = "lowpass";
+    ambLP.frequency.value = 420;
+    ambG = c.createGain();
+    ambG.gain.value = 0.008;
+    am.connect(ambLP);
+    ambLP.connect(ambG);
+    ambG.connect(sfxBus);
+    am.start();
+
+    // water: a wading hiss that follows speed, and slow waves breaking on the beach
+    const wt = c.createBufferSource();
+    wt.buffer = noiseBuf;
+    wt.loop = true;
+    waterBP = c.createBiquadFilter();
+    waterBP.type = "bandpass";
+    waterBP.frequency.value = 1100;
+    waterBP.Q.value = 0.6;
+    waterG = c.createGain();
+    waterG.gain.value = 0;
+    wt.connect(waterBP);
+    waterBP.connect(waterG);
+    waterG.connect(sfxBus);
+    wt.start();
+    const sh = c.createBufferSource();
+    sh.buffer = noiseBuf;
+    sh.loop = true;
+    shoreLP = c.createBiquadFilter();
+    shoreLP.type = "lowpass";
+    shoreLP.frequency.value = 600;
+    shoreG = c.createGain();
+    shoreG.gain.value = 0;
+    sh.connect(shoreLP);
+    shoreLP.connect(shoreG);
+    shoreG.connect(sfxBus);
+    sh.start();
+
+    // turbo whistle and flame roar while boosting
+    whistle = c.createOscillator();
+    whistle.type = "sine";
+    whistle.frequency.value = 900;
+    whistleG = c.createGain();
+    whistleG.gain.value = 0;
+    whistle.connect(whistleG);
+    whistleG.connect(sfxBus);
+    whistle.start();
+    const roar = c.createBufferSource();
+    roar.buffer = noiseBuf;
+    roar.loop = true;
+    const roarLP = c.createBiquadFilter();
+    roarLP.type = "lowpass";
+    roarLP.frequency.value = 800;
+    roarG = c.createGain();
+    roarG.gain.value = 0;
+    roar.connect(roarLP);
+    roarLP.connect(roarG);
+    roarG.connect(sfxBus);
+    roar.start();
+
+    // horn (two square voices a major third apart)
+    hornG = c.createGain();
+    hornG.gain.value = 0;
+    const hf = c.createBiquadFilter();
+    hf.type = "lowpass";
+    hf.frequency.value = 1700;
+    for (const f of [349.2, 440]) {
+      const o = c.createOscillator();
+      o.type = "square";
+      o.frequency.value = f;
+      const og = c.createGain();
+      og.gain.value = 0.5;
+      o.connect(og);
+      og.connect(hf);
+      o.start();
+    }
+    hf.connect(hornG);
+    hornG.connect(sfxBus);
+    return true;
+  };
+
+  const applyMute = () => {
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    master.gain.cancelScheduledValues(t);
+    master.gain.setTargetAtTime(muted ? 0 : 0.85, t, 0.05);
+    if (muted) {
+      window.clearInterval(timer);
+      timer = 0;
+      window.setTimeout(() => {
+        if (muted && ctx && ctx.state === "running") void ctx.suspend().catch(() => undefined);
+      }, 260);
+    } else {
+      void ctx.resume().then(() => {
+        if (!muted && !timer) {
+          nextStep = 0;
+          timer = window.setInterval(pump, 90);
+        }
+      }).catch(() => undefined);
+    }
+  };
+
+  const onVisibility = () => {
+    if (!ctx || muted || !unlocked) return;
+    if (document.hidden) void ctx.suspend().catch(() => undefined);
+    else void ctx.resume().catch(() => undefined);
+  };
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+
+  const api: WorldAudio = {
+    unlock() {
+      if (unlocked || disposed) return;
+      if (!build()) {
+        unlocked = true; // nothing to unlock on this browser
+        return;
+      }
+      unlocked = true;
+      applyMute();
+      // starter motor, then the engine catches
+      if (ctx && !muted) {
+        void ctx.resume().then(() => {
+          if (!ctx || muted) return;
+          const t = ctx.currentTime + 0.02;
+          for (let i = 0; i < 6; i++) tone(sfxBus, "sawtooth", 24 + i * 1.5, t + i * 0.11, 0.09, 0.01, 0.09, 300);
+          noise(sfxBus, t + 0.66, 0.12, 0.3, "lowpass", 600);
+          tone(sfxBus, "sawtooth", 60, t + 0.66, 0.1, 0.02, 0.25, 500, 40);
+        }).catch(() => undefined);
+      }
+    },
+    setMuted(m) {
+      muted = m;
+      if (unlocked) applyMute();
+    },
+    get muted() {
+      return muted;
+    },
+    get active() {
+      return unlocked && !!ctx && !muted;
+    },
+    update(dt, s) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      // night: crickets, short trills of a high pure tone, one now and then from a random direction
+      cricketT -= dt;
+      if ((s.night ?? 0) > 0.3 && cricketT <= 0) {
+        cricketT = 0.5 + rnd() * 1.1;
+        const f = 4200 + rnd() * 700;
+        const n = 3 + Math.floor(rnd() * 4);
+        const bus = ctx.createGain();
+        bus.gain.value = 1;
+        if (typeof ctx.createStereoPanner === "function") {
+          const pn = ctx.createStereoPanner();
+          pn.pan.value = rnd() * 2 - 1;
+          bus.connect(pn);
+          pn.connect(sfxBus);
+        } else bus.connect(sfxBus);
+        for (let i = 0; i < n; i++) tone(bus, "sine", f, t + i * 0.075, 0.014 * (s.night ?? 0), 0.006, 0.04);
+      }
+      const sp = Math.min(1, s.speed / 27);
+      const thr = Math.max(0, s.throttle);
+      const rpm = s.rpm;
+      // engine: firing frequency follows the gearbox rpm, so shifts and the rev limiter are audible
+      const f0 = 34 + rpm * 150;
+      const limiter = rpm > 1 && thr > 0.5;
+      engA.frequency.setTargetAtTime(f0, t, 0.035);
+      engB.frequency.setTargetAtTime(f0 * 0.5, t, 0.035);
+      engLfo.frequency.setTargetAtTime(limiter ? 17 : f0 * 0.25, t, 0.04);
+      engLfoAmt.gain.setTargetAtTime(limiter ? 0.6 : 0.34 - Math.min(1, rpm) * 0.2, t, 0.05);
+      engLP.frequency.setTargetAtTime(230 + rpm * 900 * (0.55 + 0.45 * thr) + (s.boosting ? 450 : 0), t, 0.05);
+      engOut.gain.setTargetAtTime(((s.airborne ? 0.05 : 0.085) + thr * 0.09 + rpm * 0.04) * (s.shifting ? 0.35 : 1), t, 0.05);
+      // lifting off at high revs: exhaust crackle; upshift: blow-off puff
+      if (prevThr > 0.5 && thr < 0.1 && rpm > 0.7) {
+        for (let i = 0; i < 4; i++) noise(sfxBus, t + 0.04 + i * 0.07 + rnd() * 0.05, 0.05 * rpm, 0.03, "bandpass", 1200 + rnd() * 1400, 1.2);
+      }
+      if (s.shifting && !prevShift) {
+        noise(sfxBus, t + 0.1, 0.045, 0.14, "bandpass", 2200, 0.8);
+        if (s.boosting) tone(sfxBus, "square", 150, t + 0.12, 0.05, 0.002, 0.05, 700, 90);
+      }
+      prevThr = thr;
+      prevShift = s.shifting;
+      // turbo whistle + flame roar
+      whistle.frequency.setTargetAtTime(700 + rpm * 2200, t, 0.06);
+      whistleG.gain.setTargetAtTime(s.boosting ? 0.014 + rpm * 0.016 : 0, t, 0.08);
+      roarG.gain.setTargetAtTime(s.boosting ? 0.07 : 0, t, 0.1);
+      // wind, tyre roll (surface dependent), grass crunch, squeal
+      windG.gain.setTargetAtTime(0.013 + sp * sp * 0.2 + (s.boosting ? 0.06 : 0) + (s.airborne ? 0.03 : 0), t, 0.15);
+      windBP.frequency.setTargetAtTime(380 + sp * 1500, t, 0.15);
+      const roll = s.airborne ? 0 : Math.min(1, s.speed / 20);
+      rollBP.frequency.setTargetAtTime(520 - s.grass * 190 + sp * 900, t, 0.1);
+      rollG.gain.setTargetAtTime(roll * roll * (0.04 + s.grass * 0.055) + roll * 0.005, t, 0.1);
+      if (s.grass > 0.5 && !s.airborne) {
+        crunchAcc += dt * s.speed * 0.5;
+        let guard = 0;
+        while (crunchAcc > 1 && guard++ < 3) {
+          crunchAcc -= 1;
+          noise(sfxBus, t, 0.018 + sp * 0.03, 0.03, "highpass", 1800 + rnd() * 1500);
+        }
+      } else crunchAcc = 0;
+      skidBP.frequency.setTargetAtTime(1750 + sp * 700 + s.slipF * 500 - s.grass * 500, t, 0.05);
+      skidG.gain.setTargetAtTime(s.airborne ? 0 : (Math.max(0, s.skid - 0.2) * 0.12 + s.spin * 0.05 + s.lock * 0.05) * (1 - 0.6 * s.grass), t, 0.04);
+      // water: wading hiss and spray, waves swelling and breaking on the shore
+      const wet = s.water ?? 0;
+      waterBP.frequency.setTargetAtTime(900 + sp * 1800, t, 0.1);
+      waterG.gain.setTargetAtTime(s.airborne ? 0 : wet * (0.02 + sp * 0.16), t, 0.12);
+      wavePh += dt * 0.9;
+      const sw = 0.5 + 0.5 * Math.sin(wavePh);
+      const swell = sw * sw;
+      shoreLP.frequency.setTargetAtTime(380 + 900 * swell, t, 0.25);
+      shoreG.gain.setTargetAtTime((s.shore ?? 0) * (0.006 + 0.05 * swell), t, 0.3);
+      // ambient breeze
+      gust += dt * 0.23;
+      ambG.gain.setTargetAtTime(0.007 + 0.006 * (1 + Math.sin(gust)), t, 0.4);
+      ambLP.frequency.setTargetAtTime(380 + 200 * Math.sin(gust * 1.7), t, 0.4);
+      // handbrake ratchet, reverse beeper, suspension thumps
+      if (s.handbrake && !prevHb && s.speed > 0.5) {
+        for (let i = 0; i < 3; i++) tone(sfxBus, "square", 1300 - i * 120, t + i * 0.04, 0.035, 0.001, 0.02, 3000);
+      }
+      prevHb = s.handbrake;
+      if (s.reversing && s.speed > 0.4 && !s.airborne) {
+        beepT -= dt;
+        if (beepT < 0) {
+          beepT = 0.55;
+          tone(sfxBus, "square", 1000, t, 0.035, 0.003, 0.2, 2400);
+        }
+      } else beepT = 0;
+      susT -= dt;
+      const dh = s.heaveV - prevHeaveV;
+      prevHeaveV = s.heaveV;
+      if (!s.airborne && Math.abs(dh) > 1.1 && susT <= 0 && s.speed > 2) {
+        susT = 0.12;
+        const k = Math.min(1, Math.abs(dh) / 4);
+        tone(sfxBus, "sine", 85 + rnd() * 20, t, 0.08 * k, 0.004, 0.14, 0, 48);
+        noise(sfxBus, t, 0.04 * k, 0.08, "lowpass", 300);
+      }
+      // birdsong now and then
+      birdT -= dt;
+      if (birdT < 0) {
+        birdT = 4 + rnd() * 7;
+        const base2 = 2300 + rnd() * 1300;
+        const n = 2 + Math.floor(rnd() * 3);
+        for (let i = 0; i < n; i++) {
+          const tt = t + 0.03 + i * 0.11;
+          tone(sfxBus, "sine", base2, tt, 0.022, 0.01, 0.07, 0, base2 * (1.25 + rnd() * 0.25));
+        }
+      }
+    },
+    horn(on) {
+      if (!ctx || hornOn === on) return;
+      hornOn = on;
+      const t = ctx.currentTime;
+      hornG.gain.cancelScheduledValues(t);
+      hornG.gain.setTargetAtTime(on && !muted ? 0.2 : 0, t, on ? 0.012 : 0.05);
+    },
+    bump(kind, strength, pan = 0, near = 1) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      if (t - (lastBump[kind] ?? -1) < 0.075) return;
+      lastBump[kind] = t;
+      const v = Math.max(0.08, Math.min(1, strength / 12)) * Math.max(0.15, near);
+      const pf = 0.92 + rnd() * 0.16;
+      // every impact is placed in the stereo field and gets quieter the further it is from the buggy
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        pn.connect(sfxBus);
+      } else bus.connect(sfxBus);
+      switch (kind) {
+        case "wall":
+          tone(bus, "sine", 118 * pf, t, 0.5 * v, 0.004, 0.24, 0, 40);
+          noise(bus, t, 0.22 * v, 0.16, "lowpass", 380);
+          noise(bus, t, 0.07 * v, 0.03, "bandpass", 1700, 1);
+          break;
+        case "stone":
+          tone(bus, "sine", 170 * pf, t, 0.4 * v, 0.003, 0.18, 0, 70);
+          noise(bus, t, 0.16 * v, 0.05, "bandpass", 2400, 1.5);
+          noise(bus, t, 0.2 * v, 0.12, "lowpass", 600);
+          break;
+        case "brick": {
+          // measured from the reference clip: a dry stone knock with its body between 430 and 650 Hz, a low thud under it (60-170 Hz)
+          // and almost nothing above 2 kHz; it is gone in about 0.2 s
+          tone(bus, "sine", 600 * pf, t, 0.4 * v, 0.0015, 0.09, 0, 420 * pf);
+          tone(bus, "sine", 430 * pf, t, 0.3 * v, 0.002, 0.12, 0, 300 * pf);
+          tone(bus, "triangle", 1250 * pf, t, 0.07 * v, 0.001, 0.025, 0, 800);
+          tone(bus, "sine", 150 * pf, t, 0.46 * v, 0.003, 0.22, 0, 62);
+          noise(bus, t, 0.08 * v, 0.035, "bandpass", 1400, 1.1);
+          noise(bus, t + 0.004, 0.16 * v, 0.13, "lowpass", 380);
+          break;
+        }
+        case "blast": {
+          // an explosion, after the reference: a hard broadband crack, a deep thump (peak 50-180 Hz) that takes ~0.8 s to die,
+          // a body of low noise, then 1-5 kHz crackle and rattling debris for a second or two
+          noise(bus, t, 0.42 * v, 0.05, "bandpass", 2600, 0.5);
+          noise(bus, t, 0.5 * v, 0.3, "lowpass", 2400);
+          noise(bus, t + 0.01, 0.55 * v, 0.9, "lowpass", 480);
+          tone(bus, "sine", 170 * pf, t, 0.8 * v, 0.003, 0.85, 0, 40);
+          tone(bus, "sine", 100 * pf, t, 0.6 * v, 0.004, 0.6, 0, 34);
+          tone(bus, "triangle", 260 * pf, t, 0.3 * v, 0.003, 0.3, 700, 80);
+          noise(bus, t + 0.08, 0.1 * v, 1.5, "bandpass", 3200, 0.6);
+          noise(bus, t + 0.2, 0.06 * v, 1.2, "highpass", 5200);
+          for (let i = 0; i < 16; i++) {
+            const dt = 0.06 + Math.pow(rnd(), 1.6) * 1.5;
+            tone(bus, "triangle", (1300 + rnd() * 3800) * pf, t + dt, (0.05 + rnd() * 0.07) * v, 0.001, 0.012 + rnd() * 0.02, 0, 700);
+          }
+          for (let i = 0; i < 6; i++) {
+            const dt = 0.18 + rnd() * 0.9, f = 380 + rnd() * 300;
+            tone(bus, "sine", f * pf, t + dt, (0.1 + rnd() * 0.1) * v, 0.002, 0.09, 0, f * 0.7);
+            tone(bus, "sine", 130 * pf, t + dt, 0.12 * v, 0.003, 0.14, 0, 70);
+          }
+          break;
+        }
+        case "lamp":
+          // an iron post going over: a dull bong and a rattle of the glass cage
+          tone(bus, "sine", 190 * pf, t, 0.26 * v, 0.002, 0.45, 0, 150);
+          tone(bus, "sine", 190 * pf * 2.4, t, 0.1 * v, 0.002, 0.28);
+          noise(bus, t, 0.12 * v, 0.05, "highpass", 3800);
+          tone(bus, "sine", 90, t, 0.22 * v, 0.004, 0.14, 0, 48);
+          for (let i = 0; i < 3; i++) tone(bus, "triangle", (1500 + rnd() * 1500) * pf, t + 0.04 + i * 0.045, 0.03 * v, 0.001, 0.04);
+          break;
+        case "tree":
+          tone(bus, "sine", 80 * pf, t, 0.44 * v, 0.004, 0.3, 0, 38);
+          noise(bus, t, 0.2 * v, 0.18, "lowpass", 260);
+          noise(bus, t + 0.02, 0.12 * v, 0.34, "bandpass", 3400, 0.8);
+          break;
+        case "metal":
+          tone(bus, "sine", 420 * pf, t, 0.22 * v, 0.002, 0.6);
+          tone(bus, "sine", 420 * pf * 2.76, t, 0.12 * v, 0.002, 0.35);
+          tone(bus, "sine", 420 * pf * 5.4, t, 0.06 * v, 0.002, 0.2);
+          noise(bus, t, 0.08 * v, 0.03, "highpass", 4000);
+          tone(bus, "sine", 95, t, 0.25 * v, 0.004, 0.15, 0, 50);
+          break;
+        case "wood":
+          tone(bus, "triangle", 140 * pf, t, 0.34 * v, 0.003, 0.16, 800, 70);
+          tone(bus, "sine", 260 * pf, t, 0.14 * v, 0.003, 0.1);
+          noise(bus, t, 0.14 * v, 0.07, "bandpass", 900, 1);
+          break;
+        case "crate":
+          tone(bus, "triangle", 170 * pf, t, 0.34 * v, 0.003, 0.14, 900, 85);
+          tone(bus, "sine", 330 * pf, t, 0.16 * v, 0.003, 0.09, 0, 200);
+          noise(bus, t, 0.2 * v, 0.07, "bandpass", 1400, 1.2);
+          noise(bus, t, 0.14 * v, 0.1, "lowpass", 500);
+          break;
+        case "ball":
+          tone(bus, "sine", (260 + v * 120) * pf, t, 0.32 * v, 0.004, 0.24, 0, 120);
+          noise(bus, t, 0.06 * v, 0.05, "lowpass", 900);
+          break;
+        case "cone":
+          tone(bus, "square", 700 * pf, t, 0.09 * v, 0.002, 0.09, 2000, 380);
+          tone(bus, "sine", 1100 * pf, t, 0.06 * v, 0.002, 0.12, 0, 700);
+          noise(bus, t, 0.08 * v, 0.05, "highpass", 3000);
+          break;
+        case "pin":
+          for (let i = 0; i < 3; i++) {
+            tone(bus, "triangle", (520 + rnd() * 520) * pf, t + i * 0.035, 0.2 * v, 0.002, 0.09, 2600, 330);
+            noise(bus, t + i * 0.035, 0.06 * v, 0.03, "bandpass", 2800, 1.4);
+          }
+          break;
+        case "splash":
+          noise(bus, t, 0.34 * v, 0.22, "bandpass", 1500 * pf, 0.7);
+          noise(bus, t + 0.02, 0.2 * v, 0.4, "bandpass", 3200, 0.9);
+          noise(bus, t, 0.2 * v, 0.3, "lowpass", 420);
+          for (let i = 0; i < 3; i++) tone(bus, "sine", (500 + rnd() * 500) * pf, t + 0.05 + i * 0.06, 0.05 * v, 0.004, 0.07, 0, 1300);
+          break;
+        case "land":
+          tone(bus, "sine", 105 * pf, t, 0.5 * v, 0.004, 0.28, 0, 38);
+          noise(bus, t, 0.2 * v, 0.13, "lowpass", 520);
+          tone(bus, "sine", 190, t + 0.03, 0.05 * v, 0.01, 0.25, 0, 120);
+          break;
+      }
+    },
+    jump() {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      tone(sfxBus, "sine", 240, t, 0.22, 0.01, 0.2, 0, 640);
+      noise(sfxBus, t, 0.08, 0.16, "bandpass", 1800, 0.8);
+    },
+    chime(index) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      const seq = [0, 4, 7, 12, 16];
+      const root = 72 + [0, 2, 4, 7, 9, 11][index % 6] - 2;
+      seq.forEach((o, i) => {
+        const f = NOTE(root + o);
+        tone(sfxBus, "sine", f, t + i * 0.07, 0.16, 0.004, 0.55);
+        tone(sfxBus, "triangle", f * 2, t + i * 0.07, 0.04, 0.004, 0.3);
+      });
+    },
+    chirp(kind, pan = 0, near = 1) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      if (t - lastChirp < 0.35) return;
+      lastChirp = t;
+      const v = Math.max(0.05, Math.min(1, near)) * 0.1;
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      let out: AudioNode = bus;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        out = pn;
+      }
+      out.connect(sfxBus);
+      const f0 = kind === 1 ? 900 + rnd() * 200 : 2600 + rnd() * 1400;
+      const n = kind === 1 ? 2 : 2 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) {
+        const tt = t + i * (kind === 1 ? 0.32 : 0.085 + rnd() * 0.03);
+        const up = rnd() < 0.5;
+        tone(bus, kind === 1 ? "sawtooth" : "sine", f0 * (1 + i * 0.07), tt, v, 0.006, kind === 1 ? 0.28 : 0.07, kind === 1 ? 2400 : 0, f0 * (up ? 1.35 : 0.8));
+      }
+    },
+    croak(pan = 0, near = 1) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      if (t - lastCroak < 0.25) return;
+      lastCroak = t;
+      const v = Math.max(0.04, Math.min(1, near)) * 0.11;
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      let out: AudioNode = bus;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        out = pn;
+      }
+      out.connect(sfxBus);
+      const f0 = 150 + rnd() * 70;
+      const n1 = 5 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n1; i++) tone(bus, "sawtooth", f0 * (1 + i * 0.03), t + i * 0.034, v * (0.6 + 0.4 * Math.sin((i / n1) * Math.PI)), 0.004, 0.045, 900, f0 * 0.82);
+      if (rnd() < 0.7) {
+        const t2 = t + n1 * 0.034 + 0.09;
+        for (let i = 0; i < 3; i++) tone(bus, "sawtooth", f0 * 1.45, t2 + i * 0.045, v * 0.85, 0.004, 0.06, 1100, f0 * 1.1);
+      }
+    },
+    dispose() {
+      disposed = true;
+      window.clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+      if (ctx) {
+        try {
+          for (const o of [engA, engB, engLfo, whistle]) o?.stop();
+        } catch {
+          /* already stopped */
+        }
+        void ctx.close().catch(() => undefined);
+        ctx = null;
+      }
+    },
+  };
+  return api;
+}
