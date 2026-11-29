@@ -6,7 +6,7 @@
 import { parseGLB } from "../../shobot/engine/glb";
 import { loadSmdl, type Smdl, type SmdlGroup } from "./smodel";
 import { Renderer, type GpuMesh, type Material } from "../../shobot/engine/renderer";
-import { Nature } from "../../shobot/engine/nature";
+import { Nature, setLiteShaders } from "../../shobot/engine/nature";
 import { TrailMap } from "../../shobot/engine/trail";
 import { Rig } from "../../shobot/engine/rig";
 import { THEMES, buildTheme, hexToVec, type BuiltTheme } from "../../shobot/engine/theme";
@@ -15,10 +15,10 @@ import { composePose, type ClipCtx } from "../../shobot/engine/behaviors";
 import { clamp, damp, fromTRS, mat4, multiply, rotEuler, mat3, type Mat4, type Vec3 } from "../../shobot/engine/math";
 import { createAudio, type BumpKind } from "./audio";
 import {
-  CAR, Terrain, basinR, basinFrac, newCar, stepCar as stepCarPhysics, carCircle, carVsCircle, carVsProp, carImpulse, carInvMass, carPointVel,
+  CAR, Terrain, bridgeProfile, basinR, basinFrac, newCar, stepCar as stepCarPhysics, carCircle, carVsCircle, carVsProp, carImpulse, carInvMass, carPointVel,
   PROP_DEFS, blastProp, newProp, resetProp, stepProp, supportFor, propPair, propVsCircle, type Prop, type PropEvent, type PropKind,
 } from "./physics";
-import { ISLAND_R, PLAY_R, ROADS, ZONES, ZONE_R, roadClearance, zonePos, type V2, type WorldPose, type ZoneDef } from "./layout";
+import { ISLAND_R, PLAY_R, ROADS, ZONES, ZONE_R, roadClearance, roadNearest, zonePos, type V2, type WorldPose, type ZoneDef } from "./layout";
 import { paintMask, MASK_HALF, MASK_SIZE } from "./mask";
 import { birch, boulders, flowers, lump, oak, palm, reeds, spruce, poplar, bush, type Part, type Rnd, type Tree } from "./flora";
 import { BOARD_H, BOARD_PIC_H, paintBoard, type BoardContent } from "./boards";
@@ -221,12 +221,21 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     loadSmdl(modelBase + "cottage.smdl").catch(() => null as Smdl | null),
   ]);
 
+  // phones, tablets and weak laptops get the "lite" tier: lower render scale, smaller shadow map, cheaper surface noise, a thinner meadow.
+  // (?q=low / ?q=high in the address bar forces a tier, for testing)
+  const qForce = typeof location !== "undefined" ? new URLSearchParams(location.search).get("q") : null;
+  const nav = navigator as Navigator & { deviceMemory?: number };
+  const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const lite =
+    qForce === "low" ? true : qForce === "high" ? false : coarse || (nav.deviceMemory ?? 8) <= 4 || (nav.hardwareConcurrency ?? 8) <= 4;
+  setLiteShaders(lite);
   const renderer = new Renderer(canvas, {
-    shadowRes: 512,
+    shadowRes: lite ? 256 : 512,
     shadowHalf: 15,
-    // sharp high-DPI screens do not need multisampling; ask for the fast GPU on laptops with two
-    antialias: (window.devicePixelRatio || 1) < 1.5,
+    // sharp high-DPI screens do not need multisampling (and phones cannot afford it)
+    antialias: !lite && (window.devicePixelRatio || 1) < 1.5,
     powerPreference: "high-performance",
+    lite,
   });
   renderer.farPlane = 300;
   renderer.shadowSoft = 1.2;
@@ -239,6 +248,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     try {
       nature = new Nature(renderer);
       renderer.trail = new TrailMap(renderer.gl);
+      renderer.trail.uploadEvery = lite ? 4 : 1;
     } catch (e) {
       if (typeof console !== "undefined") console.warn("world: grass/water unavailable, using the toy look.", e);
       renderer.enableRealistic(false);
@@ -671,8 +681,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       part("mud", mudM, false, 0, bowlMesh);
       // water: depth is measured down to the basin floor
       const wf = [1.12, 1.0, 0.95, 0.9, 0.85, 0.78, 0.7, 0.6, 0.5, 0.4, 0.28, 0.14, 0];
-      const w = ringsMesh(q, wf.map((f) => ({ f, y: POND_Y, d: Math.max(0, POND_Y - bowlY(q, f)) * 1.9 })));
-      nature.addWater(new Float32Array(w.pos), new Float32Array(w.dep), new Float32Array(w.dep.length).fill(0.12), new Uint16Array(w.idx));
+      const w = ringsMesh(q, wf.map((f) => ({ f, y: POND_Y, d: Math.max(0, POND_Y - bowlY(q, f)) * 3.6 })));
+      nature.addWater(new Float32Array(w.pos), new Float32Array(w.dep), new Float32Array(w.dep.length).fill(1), new Uint16Array(w.idx));
     }
   }
 
@@ -808,7 +818,6 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   // the autumn plaza: the biggest clear space on the island goes to it first
   let plaza: { x: number; z: number; R: number } | null = null;
   /** the plaza bridge (centre, half length, width): the planks clatter under the wheels */
-  let bridgeSpec: { x: number; z: number; half: number; bw: number } | null = null;
   let plankAcc = 0;
   const plazaTagDefs: { text: string; x: number; y: number; z: number }[] = [];
   /** scenery that is a real physics prop (lamp-posts, benches, stacks of blocks): placed here, built into props with the toys */
@@ -821,81 +830,112 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       break;
     }
   }
-  // ---- the river: a long, shallow, winding ford. It runs straight through the plaza and carries on in both directions,
-  // steering round roads, station pads, ponds, ramps and anything already placed, until it runs out of room.
-  const RIVER_W = 4.6;
+  // ---- the river: one long river from shore to shore, winding through the plaza. It is a shallow ford (no walls, nothing dug),
+  // so the buggy can drive straight in; wherever it crosses a road there is a proper bridge.
+  const RIVER_W = 5.4;
   interface RPt { x: number; z: number; hw: number }
   const river: { pts: RPt[]; box: [number, number, number, number] } = { pts: [], box: [1e9, 1e9, -1e9, -1e9] };
   const riverX = (z: number) => 6.2 + 1.9 * Math.sin(z * 0.21 + 0.6);
   const riverZ = plaza ? Math.sqrt(Math.max(0, plaza.R * plaza.R - 8.5 * 8.5)) - 0.6 : 0;
+  /** every bridge on the island: the plaza one (built with the plaza) and one for each place the river crosses a road */
+  interface BridgeDef { x: number; z: number; yaw: number; width: number; span: number; ramp: number; height: number; y0: number }
+  const bridgeDefs: BridgeDef[] = [];
+  const BRIDGE_H = 1.05, BRIDGE_RAMP = 6.5;
+  const sstep = (a: number, b: number, v: number) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
   if (plaza) {
-    const { x: PX, z: PZ } = plaza;
+    const { x: PX, z: PZ, R: PR } = plaza;
     const plazaIdx = taken.length - 1;
+    const R_END = R0 + 9.5;
+    /** how much free space there is around (x, z): stations, jump ramps, ponds and everything placed so far (roads are handled by the bridges) */
     const room = (x: number, z: number): number => {
-      let c = Math.min(roadClearance(x, z), distToZone(x, z) - ZONE_R - 2, PLAY_R - 6 - Math.hypot(x, z));
+      let c = distToZone(x, z) - ZONE_R - 4;
       for (let i = 0; i < taken.length; i++) {
         if (i === plazaIdx) continue;
         const t = taken[i];
-        c = Math.min(c, Math.hypot(t.x - x, t.z - z) - t.r);
+        c = Math.min(c, Math.hypot(t.x - x, t.z - z) - t.r - 1);
       }
-      for (const q of terrain.ramps) c = Math.min(c, Math.hypot(q.x - x, q.z - z) - 8);
-      for (const q of ponds) c = Math.min(c, Math.hypot(q.x - x, q.z - z) - q.r * 1.2);
+      for (const q of terrain.ramps) c = Math.min(c, Math.hypot(q.x - x, q.z - z) - 9);
+      for (const q of ponds) c = Math.min(c, Math.hypot(q.x - x, q.z - z) - q.r * 1.25 - 2);
       return c;
     };
-    const walk = (x: number, z: number, th: number, maxLen: number, phase: number, other: RPt[]): RPt[] => {
+    const makePath = (amp: number, lam: number, ph: number): RPt[] => {
       const out: RPt[] = [];
-      let len = 0;
-      const need = RIVER_W * 0.5 + 3.0;
-      while (len < maxLen) {
-        // look 5..26 m ahead along each candidate heading and take the one that keeps the most room (and does not run into the river itself)
-        let bestTh = th, bestSc = -1e9;
-        for (let k = -6; k <= 6; k++) {
-          const t2 = th + k * 0.15 + 0.085 * Math.sin(len * (0.09 + 0.02 * (phase % 1.7)) + phase);
-          let sc = 1e9;
-          for (const L of [5, 11, 18, 26]) {
-            const qx = x + Math.sin(t2) * L, qz = z + Math.cos(t2) * L;
-            let c = room(qx, qz) - need + L * 0.1;
-            for (let i = 0; i < out.length - 14; i += 2) c = Math.min(c, Math.hypot(out[i].x - qx, out[i].z - qz) - 9);
-            for (const o of other) c = Math.min(c, Math.hypot(o.x - qx, o.z - qz) - 9);
-            sc = Math.min(sc, c);
-          }
-          sc -= Math.abs(k) * 0.35;
-          if (sc > bestSc) { bestSc = sc; bestTh = t2; }
-        }
-        if (room(x + Math.sin(bestTh), z + Math.cos(bestTh)) < need) break;
-        th += clamp(bestTh - th, -0.11, 0.11);
-        x += Math.sin(th); z += Math.cos(th);
-        len += 1;
-        out.push({ x, z, hw: RIVER_W / 2 });
+      for (let z = -126; z <= 126; z += 1) {
+        const zl = z - PZ;
+        const k = sstep(riverZ + 6, riverZ + 34, Math.abs(zl));
+        const x = PX + riverX(zl) + amp * k * Math.sin((z * Math.PI * 2) / lam + ph);
+        const r = Math.hypot(x, z);
+        if (r > R_END) continue;
+        // a little wider and narrower here and there, and a wide delta where it meets the sea
+        const hw = (RIVER_W / 2) * (1 + 0.1 * Math.sin(z * 0.07 + 1.3)) * (1 + 1.3 * sstep(R0 - 16, R0 + 8, r));
+        out.push({ x, z, hw });
       }
       return out;
     };
-    const inPlaza: RPt[] = [];
-    for (let z = -riverZ; z <= riverZ + 1e-6; z += 1) inPlaza.push({ x: PX + riverX(z), z: PZ + z, hw: RIVER_W / 2 });
-    const a = inPlaza[0], b = inPlaza[inPlaza.length - 1];
-    // try a few different meanders and keep the longest river
-    let north: RPt[] = [], south: RPt[] = [];
-    for (let tr = 0; tr < 12; tr++) {
-      const n2 = walk(a.x, a.z, Math.PI, 80, 0.7 + tr * 1.3, inPlaza);
-      const s2 = walk(b.x, b.z, 0, 80, 2.1 + tr * 0.9, [...inPlaza, ...n2]);
-      if (n2.length + s2.length > north.length + south.length) { north = n2; south = s2; }
+    /** the places along a path where it meets a road: one entry per crossing (index of the point nearest the road, and how square the crossing is) */
+    const crossings = (path: RPt[]) => {
+      const res: { i: number; sin: number; len: number }[] = [];
+      let run: number[] = [];
+      const flush = () => {
+        if (!run.length) return;
+        let bi = run[0], bd = 1e9;
+        for (const i of run) {
+          const d = roadClearance(path[i].x, path[i].z);
+          if (d < bd) { bd = d; bi = i; }
+        }
+        const a = path[Math.max(0, bi - 1)], b = path[Math.min(path.length - 1, bi + 1)];
+        const tl = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        const rn = roadNearest(path[bi].x, path[bi].z);
+        res.push({ i: bi, sin: Math.abs(((b.x - a.x) / tl) * rn.tz - ((b.z - a.z) / tl) * rn.tx), len: run.length });
+        run = [];
+      };
+      let gap = 99;
+      for (let i = 0; i < path.length; i++) {
+        if (roadClearance(path[i].x, path[i].z) < path[i].hw + 2.4) { run.push(i); gap = 0; }
+        else if (++gap > 3) flush();
+      }
+      flush();
+      return res;
+    };
+    let best: RPt[] = [], bestSc = -1e9;
+    for (const amp of [3, 5, 7, 9]) for (const lam of [70, 95, 130]) for (let ph = 0; ph < 6.28; ph += 0.39) {
+      const path = makePath(amp, lam, ph);
+      let sc = 1e9;
+      for (let i = 0; i < path.length; i += 2) {
+        if (Math.hypot(path[i].x - PX, path[i].z - PZ) < PR + 3) continue;
+        sc = Math.min(sc, room(path[i].x, path[i].z) - path[i].hw);
+      }
+      for (const c of crossings(path)) {
+        if (Math.hypot(path[c.i].x - PX, path[c.i].z - PZ) < PR + 2) continue;
+        if (c.sin < 0.62) sc -= 14; // a road and a river side by side look wrong: only square crossings
+        if (c.len > 22) sc -= 20;
+      }
+      if (sc > bestSc) { bestSc = sc; best = path; }
     }
-    river.pts = [...north.reverse(), ...inPlaza, ...south];
-    // the two ends open into a little pool
-    const nP = river.pts.length;
-    for (let i = 0; i < nP; i++) {
-      const e = Math.min(i, nP - 1 - i);
-      const swell = Math.max(0, 1 - e / 8);
-      river.pts[i].hw *= 1 + swell * swell * 0.6;
-    }
+    river.pts = best;
     for (const p of river.pts) {
       river.box[0] = Math.min(river.box[0], p.x - p.hw - 2); river.box[1] = Math.min(river.box[1], p.z - p.hw - 2);
       river.box[2] = Math.max(river.box[2], p.x + p.hw + 2); river.box[3] = Math.max(river.box[3], p.z + p.hw + 2);
     }
+    // a bridge wherever the river meets a road (square to the road, long enough to clear the banks)
+    for (const c of crossings(river.pts)) {
+      const pt = river.pts[c.i];
+      if (Math.hypot(pt.x - PX, pt.z - PZ) < PR + 2) continue;
+      const rn = roadNearest(pt.x, pt.z);
+      const span = (2 * (pt.hw + 1.5)) / Math.max(0.6, c.sin) + 0.6;
+      bridgeDefs.push({ x: rn.px, z: rn.pz, yaw: Math.atan2(rn.tx, rn.tz), width: rn.w + 0.4, span, ramp: BRIDGE_RAMP, height: BRIDGE_H, y0: 0 });
+    }
+    // the plaza bridge, level with the cobbles
+    {
+      const bz = PZ - 1.2;
+      const hwB = river.pts.reduce((m, q) => (Math.abs(q.z - bz) < Math.abs(m.z - bz) ? q : m), river.pts[0]);
+      bridgeDefs.push({ x: hwB.x, z: bz, yaw: Math.PI / 2, width: 5.0, span: 2 * (hwB.hw + 1.4), ramp: BRIDGE_RAMP, height: BRIDGE_H, y0: 0.05 });
+    }
+    for (const d of bridgeDefs) terrain.bridges.push({ x: d.x, z: d.z, yaw: d.yaw, width: d.width, span: d.span, ramp: d.ramp, height: d.height });
     // keep trees, houses and props away from the whole length of the water
-    for (let i = 0; i < nP; i += 3) {
+    for (let i = 0; i < river.pts.length; i += 3) {
       const p = river.pts[i];
-      if (Math.hypot(p.x - PX, p.z - PZ) < plaza.R + 4) continue;
+      if (Math.hypot(p.x - PX, p.z - PZ) < PR + 4) continue;
       claim(p.x, p.z, p.hw + 3.2, 0, false);
     }
   }
@@ -921,6 +961,11 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     if (roadClearance(x, z) < r + m) return true;
     if (distToZone(x, z) < ZONE_R + r + 1) return true;
     if (riverGap(x, z) < r + 0.8) return true;
+    for (const q of terrain.bridges) {
+      const dx = x - q.x, dz = z - q.z;
+      const u = dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw), v = dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw);
+      if (Math.abs(u) < q.span / 2 + q.ramp + r + 1.2 && Math.abs(v) < q.width / 2 + r + 1.2) return true;
+    }
     for (const q of terrain.ramps) {
       // a ramp is a width x len rectangle along (sin yaw, cos yaw): test the point against it, padded
       const dx = x - q.x, dz = z - q.z;
@@ -1317,11 +1362,20 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     part("plzRing1", creamM, false, 0, ring(PR - 2.4, PR - 2.0, 64), TRS(PX, Y0 + 0.006, PZ));
     part("plzRing2", creamM, false, 0, ring(PR - 4.6, PR - 4.35, 64), TRS(PX, Y0 + 0.006, PZ));
 
-    // ---- the river (its path was worked out above): teal water over a shallow bed, no walls, so the buggy can drive straight in
-    const BZ = -1.2; // where the bridge crosses
-    const BH = 1.3; // hump height
-    const WY = 0.09;
+    // ---- the river (its path was worked out above): clear water over a sandy bed, no walls, so the buggy can drive straight in
+    const BZ = -1.2; // where the plaza bridge crosses
+    const BH = BRIDGE_H;
+    const WY = 0.125;
+    const DEPTH_SCALE = 2.1;
     const RP = river.pts;
+    const noGoBridge = (x: number, z: number): boolean => {
+      for (const q of terrain.bridges) {
+        const dx = x - q.x, dz = z - q.z;
+        const u = dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw), v = dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw);
+        if (Math.abs(u) < q.span / 2 + q.ramp + 1.5 && Math.abs(v) < q.width / 2 + 1.5) return true;
+      }
+      return roadClearance(x, z) < 1.8;
+    };
     {
       const prof = [0, 0.42, 0.78, 0.95, 0.78, 0.42, 0];
       const pos: number[] = [], dep: number[] = [], idx: number[] = [];
@@ -1330,12 +1384,16 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         const a0 = RP[Math.max(0, i - 1)], b0 = RP[Math.min(N, i + 1)];
         const tx = b0.x - a0.x, tz = b0.z - a0.z, tl = Math.hypot(tx, tz) || 1;
         const nx = tz / tl, nz = -tx / tl;
-        const tap = clamp(Math.min(i, N - i) / 5, 0, 1);
         const hw = RP[i].hw;
+        const r = Math.hypot(RP[i].x, RP[i].z);
+        // towards the shore the surface follows the beach down to the sea, and the depth is the sea's own
+        const toSea = sstep(R0 - 1, R0 + 9.5, r);
+        const yw = WY + (WATER_Y - WY) * toSea;
+        const beach = r > R0 - 1 ? Math.max(0, yw - bedY(r)) : 0;
         for (let j = 0; j < prof.length; j++) {
           const f = (j / (prof.length - 1)) * 2 - 1;
-          pos.push(RP[i].x + nx * f * (hw + 0.05), WY, RP[i].z + nz * f * (hw + 0.05));
-          dep.push(prof[j] * (0.35 + 0.65 * tap));
+          pos.push(RP[i].x + nx * f * (hw + 0.05), yw, RP[i].z + nz * f * (hw + 0.05));
+          dep.push(prof[j] * DEPTH_SCALE * (1 - sstep(R0 - 1, R0 + 4, r)) + beach * (0.4 + 0.6 * (1 - Math.abs(f))));
         }
       }
       const nc = prof.length;
@@ -1343,91 +1401,129 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         const a1 = i * nc + j, b1 = a1 + nc;
         idx.push(a1, a1 + 1, b1, a1 + 1, b1 + 1, b1);
       }
-      if (nature) nature.addWater(new Float32Array(pos), new Float32Array(dep), new Float32Array(dep.length).fill(2.5), new Uint16Array(idx));
+      // the same water as the sea and the ponds (foam = 1 everywhere): one colour, one set of waves
+      if (nature) nature.addWater(new Float32Array(pos), new Float32Array(dep), new Float32Array(dep.length).fill(1), new Uint16Array(idx));
       else {
         const wm: MeshData = { pos, nor: pos.map((_, k) => (k % 3 === 1 ? 1 : 0)), idx };
         fixWinding(wm);
         part("plzWater", mat("#39c6c0", { spec: 0.6, shine: 60 }), false, 0, wm);
       }
-      // the banks: pebbles and boulders along the edge, reeds on the stretches outside the plaza, rocks where the pools end
+      // the sandy bed and banks: dry sand along the edge, damp sand under the water (the turf would show through the shallows otherwise)
+      const strip = (off: number, y: number): MeshData => {
+        const sp: number[] = [], sn: number[] = [], si: number[] = [];
+        let n = 0;
+        for (let i = 0; i <= N; i++) {
+          if (Math.hypot(RP[i].x, RP[i].z) > R0 + 1) continue;
+          const a0 = RP[Math.max(0, i - 1)], b0 = RP[Math.min(N, i + 1)];
+          const tx = b0.x - a0.x, tz = b0.z - a0.z, tl = Math.hypot(tx, tz) || 1;
+          const nx = tz / tl, nz = -tx / tl;
+          const w = RP[i].hw + off;
+          sp.push(RP[i].x + nx * w, y, RP[i].z + nz * w, RP[i].x - nx * w, y, RP[i].z - nz * w);
+          sn.push(0, 1, 0, 0, 1, 0);
+          if (n > 0) { const q = (n - 1) * 2; si.push(q, q + 1, q + 2, q + 1, q + 3, q + 2); }
+          n++;
+        }
+        const m: MeshData = { pos: sp, nor: sn, idx: si };
+        fixWinding(m);
+        return m;
+      };
+      part("riverBankSand", Object.assign(mat("#d9c898", { spec: 0.04, shade: 0.2 }), { trail: 1 }), false, 0, strip(1.7, 0.1));
+      part("riverWetSand", Object.assign(mat("#b79f6e", { spec: 0.12, shade: 0.2 }), { trail: 1 }), false, 0, strip(0.35, 0.104));
+      // the banks: pebbles and boulders along the edge, reeds on the stretches outside the plaza
       for (let i = 2; i < RP.length - 2; i += 2) {
+        if (Math.hypot(RP[i].x, RP[i].z) > R0 - 3) continue;
         const a0 = RP[i - 1], b0 = RP[i + 1];
         const tl = Math.hypot(b0.x - a0.x, b0.z - a0.z) || 1;
         const nx = (b0.z - a0.z) / tl, nz = -(b0.x - a0.x) / tl;
         const sd = pr() < 0.5 ? -1 : 1;
-        const off = RP[i].hw + 0.35 + pr() * 1.2;
+        const off = RP[i].hw + 0.5 + pr() * 1.2;
         const bx0 = RP[i].x + nx * sd * off, bz0 = RP[i].z + nz * sd * off;
-        if (i % 6 === 0) put(boulders(pr).parts, bx0, 0, bz0, pr() * 6.28, 0.22 + pr() * 0.35);
+        if (i % 8 === 0 && !noGoBridge(bx0, bz0)) put(boulders(pr).parts, bx0, 0, bz0, pr() * 6.28, 0.22 + pr() * 0.35);
         const outside = Math.hypot(RP[i].x - PX, RP[i].z - PZ) > PR + 1;
-        if (outside && useReal) {
+        if (outside && useReal && i % 4 === 0 && !noGoBridge(RP[i].x, RP[i].z)) {
           const t = reedPond[i % reedPond.length];
           put(t.parts, RP[i].x + nx * -sd * (RP[i].hw - 0.1), -0.02, RP[i].z + nz * -sd * (RP[i].hw - 0.1), pr() * 6.28, 0.8 + pr() * 0.7);
         }
       }
-      for (const end of [RP[0], RP[RP.length - 1]]) {
-        for (let k = 0; k < 4; k++) {
-          const a = pr() * 6.28, d = end.hw + 0.8 + pr() * 1.8;
-          put(boulders(pr).parts, end.x + Math.cos(a) * d, 0, end.z + Math.sin(a) * d, pr() * 6.28, 0.7 + pr() * 0.5);
-        }
-      }
     }
-    // ---- the hump-back bridge: two ramps meeting at the middle give the car the same hump the planks show
-    {
-      const bx = PX + riverX(BZ), bz = PZ + BZ;
-      const BW = 5.0;
-      const half = 7.4;
-      bridgeSpec = { x: bx, z: bz, half, bw: BW };
-      terrain.ramps.push({ x: bx - half / 2, z: bz, yaw: Math.PI / 2, width: BW, len: half, height: BH });
-      terrain.ramps.push({ x: bx + half / 2, z: bz, yaw: -Math.PI / 2, width: BW, len: half, height: BH });
-      const yAt = (u: number) => BH * (1 - Math.min(1, Math.abs(u) / half));
-      const woodA = mat("#b57e49", { spec: 0.12, shade: 0.3 });
-      const woodB = mat("#9a6636", { spec: 0.12, shade: 0.3 });
-      const woodC = mat("#7a4f2b", { spec: 0.1, shade: 0.3 });
-      const slab = (x0: number, y0: number, x1: number, y1: number, z0: number, z1: number, th: number): MeshData => {
-        const T = [[x0, y0, z0], [x0, y0, z1], [x1, y1, z1], [x1, y1, z0]];
-        const B = T.map(([x, y, z]) => [x, y - th, z]);
-        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 - th / 2, cz = (z0 + z1) / 2;
-        const o: MeshData = { pos: [], nor: [], idx: [] };
-        const quad = (a: number[], b: number[], c: number[], d: number[]) => {
-          let nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
-          let ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
-          let nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-          const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
-          const mx = (a[0] + c[0]) / 2 - cx, my = (a[1] + c[1]) / 2 - cy, mz = (a[2] + c[2]) / 2 - cz;
-          const flip = nx * mx + ny * my + nz * mz < 0;
-          const base = o.pos.length / 3;
-          for (const v of [a, b, c, d]) { o.pos.push(v[0], v[1], v[2]); o.nor.push(flip ? -nx : nx, flip ? -ny : ny, flip ? -nz : nz); }
-          if (flip) o.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
-          else o.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-        };
-        quad(T[0], T[1], T[2], T[3]);
-        quad(B[3], B[2], B[1], B[0]);
-        quad(T[0], T[3], B[3], B[0]);
-        quad(T[2], T[1], B[1], B[2]);
-        quad(T[1], T[0], B[0], B[1]);
-        quad(T[3], T[2], B[2], B[3]);
-        return o;
+    // ---- bridges: a level deck of planks between two smooth approaches, side rails you cannot drive through, and piles in the water
+    const woodA = mat("#b57e49", { spec: 0.12, shade: 0.3 });
+    const woodB = mat("#9a6636", { spec: 0.12, shade: 0.3 });
+    const woodC = mat("#7a4f2b", { spec: 0.1, shade: 0.3 });
+    const slab = (x0: number, y0: number, x1: number, y1: number, z0: number, z1: number, th: number): MeshData => {
+      const T = [[x0, y0, z0], [x0, y0, z1], [x1, y1, z1], [x1, y1, z0]];
+      const B = T.map(([x, y, z]) => [x, y - th, z]);
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 - th / 2, cz = (z0 + z1) / 2;
+      const o: MeshData = { pos: [], nor: [], idx: [] };
+      const quad = (a: number[], b: number[], c: number[], d: number[]) => {
+        let nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
+        let ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
+        let nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+        const mx = (a[0] + c[0]) / 2 - cx, my = (a[1] + c[1]) / 2 - cy, mz = (a[2] + c[2]) / 2 - cz;
+        const flip = nx * mx + ny * my + nz * mz < 0;
+        const base = o.pos.length / 3;
+        for (const v of [a, b, c, d]) { o.pos.push(v[0], v[1], v[2]); o.nor.push(flip ? -nx : nx, flip ? -ny : ny, flip ? -nz : nz); }
+        if (flip) o.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+        else o.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
       };
-      const nP = 16;
+      quad(T[0], T[1], T[2], T[3]);
+      quad(B[3], B[2], B[1], B[0]);
+      quad(T[0], T[3], B[3], B[0]);
+      quad(T[2], T[1], B[1], B[2]);
+      quad(T[1], T[0], B[0], B[1]);
+      quad(T[3], T[2], B[2], B[3]);
+      return o;
+    };
+    for (const bd of bridgeDefs) {
+      const half = bd.span / 2 + bd.ramp;
+      const prof = (u: number) => bridgeProfile(bd, Math.abs(u));
+      // the mesh is built in the bridge's own frame (x along the road, z across) and turned into place
+      const xf = TRS(bd.x, bd.y0, bd.z, 0, bd.yaw - Math.PI / 2);
+      const nP = Math.max(8, Math.round((half * 2) / 0.92));
+      const dz = bd.width / 2;
       for (let i = 0; i < nP; i++) {
         const u0 = -half + (i * half * 2) / nP, u1 = u0 + (half * 2) / nP - 0.05;
-        part("plzPlank", i % 2 ? woodA : woodB, true, 1, slab(bx + u0, Y0 + yAt(u0), bx + u1, Y0 + yAt(u1), bz - BW / 2 + 0.2, bz + BW / 2 - 0.2, 0.18));
+        part("plzPlank", i % 2 ? woodA : woodB, true, 1, slab(u0, prof(u0), u1, prof(u1), -dz + 0.1, dz - 0.1, 0.18), xf);
       }
-      // rails: posts every other plank + two rails each side
+      // two long beams under the deck, and piles standing in the water
       for (const sd of [-1, 1]) {
-        const zz = bz + sd * (BW / 2 - 0.15);
+        const SEG = 14;
+        for (let i = 0; i < SEG; i++) {
+          const u0 = -half + (i * half * 2) / SEG, u1 = u0 + (half * 2) / SEG;
+          part("plzBeam", woodC, false, 1, slab(u0, prof(u0) - 0.17, u1, prof(u1) - 0.17, sd * (dz - 0.9) - 0.13, sd * (dz - 0.9) + 0.13, 0.3), xf);
+        }
+        for (const u of [-bd.span / 2 + 0.6, 0, bd.span / 2 - 0.6]) {
+          const cyw = Math.cos(bd.yaw), syw = Math.sin(bd.yaw);
+          const px0 = bd.x + syw * u + cyw * sd * (dz - 0.9), pz0 = bd.z + cyw * u - syw * sd * (dz - 0.9);
+          const top = bd.y0 + prof(u) - 0.2, bot = -1.0;
+          part("plzPile", woodC, true, 1, roundedBox(0.34, top - bot, 0.34, 0.08, 1), TRS(px0, (top + bot) / 2, pz0, 0, bd.yaw));
+        }
+      }
+      // rails: posts every other plank + two rails each side, along the whole bridge, with a solid collider under every post
+      for (const sd of [-1, 1]) {
+        const zz = sd * (dz - 0.15);
         for (let i = 0; i <= nP; i += 2) {
           const u = -half + (i * half * 2) / nP;
-          part("plzPost", woodC, true, 1, roundedBox(0.2, 1.1, 0.2, 0.05, 1), TRS(bx + u, Y0 + yAt(u) + 0.55, zz));
+          const cyw = Math.cos(bd.yaw), syw = Math.sin(bd.yaw);
+          part("plzPost", woodC, true, 1, roundedBox(0.2, 1.1, 0.2, 0.05, 1), TRS(bd.x + syw * u + cyw * zz, bd.y0 + prof(u) + 0.55, bd.z + cyw * u - syw * zz, 0, bd.yaw));
         }
         for (const hy of [0.55, 1.0]) {
           for (let i = 0; i < nP; i += 1) {
             const u0 = -half + (i * half * 2) / nP, u1 = u0 + (half * 2) / nP;
-            part("plzRail", woodC, true, 1, slab(bx + u0, Y0 + yAt(u0) + hy + 0.06, bx + u1, Y0 + yAt(u1) + hy + 0.06, zz - 0.07, zz + 0.07, 0.12));
+            part("plzRail", woodC, true, 1, slab(u0, prof(u0) + hy + 0.06, u1, prof(u1) + hy + 0.06, zz - 0.07, zz + 0.07, 0.12), xf);
           }
         }
+        const sy = Math.sin(bd.yaw), cy = Math.cos(bd.yaw);
+        for (let u = -half; u <= half + 1e-6; u += 0.9) {
+          const wx = bd.x + sy * u + cy * zz, wz = bd.z + cy * u - sy * zz;
+          colliders.push({ x: wx, z: wz, r: 0.32, h: bd.y0 + prof(u) + 1.05 });
+        }
       }
-      plazaTagDefs.push({ text: "Cross the bridge", x: bx, y: BH + 2.9, z: bz });
+    }
+    {
+      const pb = bridgeDefs[bridgeDefs.length - 1];
+      plazaTagDefs.push({ text: "Cross the bridge", x: pb.x, y: BH + 2.9, z: pb.z });
     }
 
     // ---- lamp-posts: the slim iron posts with a small lantern from the reference. They are real props now (see the toys below):
@@ -1570,19 +1666,20 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
     return o;
   });
-  const islandMask = paintMask({ zones: zones.map((q) => q.pos), pondShapes, ramps: terrain.ramps.map((q) => ({ x: q.x, z: q.z, yaw: q.yaw })), patches, plazas: plaza ? [{ x: plaza.x, z: plaza.z, r: plaza.R + 1.2 }] : [], rivers: river.pts.length ? [{ pts: river.pts.map((q) => [q.x, q.z] as V2), w: RIVER_W + 1.2 }] : [] });
+  const islandMask = paintMask({ zones: zones.map((q) => q.pos), pondShapes, ramps: terrain.ramps.map((q) => ({ x: q.x, z: q.z, yaw: q.yaw })), patches, plazas: plaza ? [{ x: plaza.x, z: plaza.z, r: plaza.R + 1.2 }] : [], rivers: river.pts.length ? [{ pts: river.pts.map((q) => [q.x, q.z] as V2), w: RIVER_W + 1.2, ws: river.pts.map((q) => 2 * (q.hw + 1.6)) }] : [] });
   if (nature && islandMask.data) {
     nature.setMask(islandMask.data, MASK_SIZE, MASK_HALF);
     // a dense lawn close to the camera and a wider meadow of bigger blades beyond it
     nature.buildGrass(
       [
-        { chunks: 4, tufts: 3200, win: 40, scale: 1.0 },
-        { chunks: 3, tufts: 3200, win: 78, scale: 1.9, far: true },
+        // the lawn around the buggy is packed tighter (and a little more of it on desktop): about 1.7x the old density
+        { chunks: lite ? 3 : 4, tufts: 3200, win: lite ? 30 : 36, scale: 1.0 },
+        { chunks: 2, tufts: 3200, win: lite ? 70 : 78, scale: 1.9, far: true },
       ],
       mulberry32(99),
     );
     // phones and tablets start with a lighter meadow (the adaptive quality still trims it further if needed)
-    if (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) nature.grassDraw = 4;
+    if (lite) nature.grassDraw = 3;
   }
 
   // upload baked groups
@@ -1849,6 +1946,29 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     };
     row("SHOHAG", plaza.x - 7.6, plaza.z - 5.2, 0);
     row("HOSSEN", plaza.x - 7.6, plaza.z - 1.4, 3);
+    // the name again at the start: the clearest patch of grass in front of the roundabout, readable from where the buggy begins
+    {
+      const rowsZ = [-2.1, 2.1];
+      const ok = (cx: number, cz: number) => {
+        for (const dz of rowsZ) for (let k = -4; k <= 4; k++) {
+          const x = cx + k * 1.3, z = cz + dz;
+          if (noGo(x, z, 1.1, 0.7)) return false;
+          if (taken.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + 1.1)) return false;
+          if (colliders.some((c) => c.h > 0.3 && Math.hypot(c.x - x, c.z - z) < c.r + 1.1)) return false;
+        }
+        return true;
+      };
+      let best: [number, number] | null = null, bs = 1e9;
+      for (let ang = 0; ang < 360; ang += 6) for (let d = 11; d < 40; d += 1.5) {
+        const cx = Math.cos((ang * Math.PI) / 180) * d, cz = Math.sin((ang * Math.PI) / 180) * d;
+        const sc = d + (cz > 0 ? 9 : 0) + Math.abs(cx) * 0.25;
+        if (sc < bs && ok(cx, cz)) { bs = sc; best = [cx, cz]; }
+      }
+      if (best) {
+        row("SHOHAG", best[0], best[1] - 2.1, 1);
+        row("HOSSEN", best[0], best[1] + 2.1, 4);
+      }
+    }
     // toys for the plaza: footballs on the cobbles, a small crate tower and a cone slalom (all clear of the water and the bridge)
     for (let i = 0; i < 4; i++) spawn("ball", plaza.x - 3.4 + i * 1.9 - 3, plaza.z + 5.6 + (i % 2) * 1.2, ballM[i % 4], ballMesh, 0, 1, 0.05);
     for (let i = 0; i < 2; i++) spawn("crate", plaza.x - 13, plaza.z + 2.4 + (i - 0.5) * CR, crateM[i % 3], crateMesh, 0, 1, 0.05);
@@ -2115,6 +2235,9 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (!b.alive) continue;
       const dx = b.x - camX, dz = b.z - camZ;
       if (dx * dx + dz * dz > (shadow ? 3000 : 12000)) continue;
+      // only what the camera can see (or what could throw a shadow into view)
+      if (!shadow && !renderer.boxVisible(b.x - 1.4, b.x + 1.4, -0.2, 3.2, b.z - 1.4, b.z + 1.4)) continue;
+      if (shadow && (Math.abs(b.x - renderer.shadowCenter[0]) > renderer.shadowHalf + 2 || Math.abs(b.z - renderer.shadowCenter[1]) > renderer.shadowHalf + 2)) continue;
       for (const p of brkMesh[b.kind]) {
         if (shadow) renderer.shadowMesh(p.mesh, b.m);
         else renderer.draw(p.mesh, b.m, p.m);
@@ -2123,6 +2246,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     for (const s of shards) {
       const dx = s.x - camX, dz = s.z - camZ;
       if (dx * dx + dz * dz > (shadow ? 3000 : 12000)) continue;
+      if (!shadow && !renderer.boxVisible(s.x - 1, s.x + 1, s.y - 1, s.y + 1, s.z - 1, s.z + 1)) continue;
       const life = s.life ?? 12;
       const k = s.age > life * 0.75 ? Math.max(0, 1 - (s.age - life * 0.75) / (life * 0.25)) : 1;
       rotEuler(gemRot, s.a, s.b, s.c);
@@ -2149,17 +2273,49 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     return up(b.done()[0]);
   };
   const wingL = wingMesh(-1), wingR = wingMesh(1);
+  // desktop: the wing is two parts joined at the wrist, the hand lagging the arm like a real flap, with separate finger feathers at the tip
+  const armMesh = (sgn: number) => {
+    const b = new MeshBuilder();
+    b.add(roundedBox(0.62, 0.036, 0.5, 0.018, 1), TRS(sgn * 0.31, 0, -0.04));
+    b.add(roundedBox(0.5, 0.02, 0.3, 0.01, 1), TRS(sgn * 0.3, -0.022, -0.26, 0, sgn * -0.08, 0));
+    return up(b.done()[0]);
+  };
+  const handMesh = (sgn: number) => {
+    const b = new MeshBuilder();
+    b.add(roundedBox(0.5, 0.03, 0.36, 0.015, 1), TRS(sgn * 0.25, 0, -0.1, 0, sgn * -0.08));
+    for (let k = 0; k < 4; k++) {
+      b.add(roundedBox(0.34 - k * 0.03, 0.02, 0.085, 0.01, 1), TRS(sgn * (0.62 + k * 0.01), -0.012, -0.02 - k * 0.095, 0, sgn * (-0.1 - k * 0.12), sgn * -0.04));
+    }
+    return up(b.done()[0]);
+  };
+  const armL = armMesh(-1), armR = armMesh(1), handL = handMesh(-1), handR = handMesh(1);
   const birdShared = (() => {
     const eyes = new MeshBuilder();
     for (const s of [-1, 1]) eyes.add(sphere(0.035, 6, 5), TRS(s * 0.13, 0.27, 0.56));
-    for (const s of [-1, 1]) eyes.add(cylinder(0.012, 0.014, 0.3, 5), TRS(s * 0.08, -0.4, 0.04));
-    return { eyes: up(eyes.done()[0]) };
+    // legs and feet: only shown while the bird stands or is about to land (they tuck away in flight)
+    const legs = new MeshBuilder();
+    for (const s of [-1, 1]) {
+      legs.add(cylinder(0.012, 0.014, 0.3, 5), TRS(s * 0.08, -0.4, 0.04));
+      for (const a of [-0.4, 0, 0.4]) legs.add(roundedBox(0.016, 0.014, 0.12, 0.005, 1), TRS(s * 0.08 + Math.sin(a) * 0.04, -0.545, 0.1 + Math.cos(a) * 0.03, 0, a));
+    }
+    return { eyes: up(eyes.done()[0]), legs: up(legs.done()[0]) };
   })();
-  const SPM = SPECIES.map((sp) => {
+  const SPM = SPECIES.map((sp, si) => {
     const body = new MeshBuilder();
     body.add(sphere(0.5, 12, 9), TRS(0, 0, 0, 0, 0, 0, 0.5, 0.46, 0.92));
     body.add(sphere(0.3, 10, 8), TRS(0, 0.2, 0.5));
-    body.add(roundedBox(0.3, 0.04, 0.55, 0.018, 1), TRS(0, 0.0, -0.68, -0.12));
+    // tail: a wide fan for the gull, a long forked pair of streamers for the swallow, a short upturned one for the songbirds
+    if (si === 0) {
+      body.add(roundedBox(0.34, 0.04, 0.5, 0.02, 1), TRS(0, 0, -0.78, -0.1));
+      body.add(roundedBox(0.22, 0.035, 0.3, 0.02, 1), TRS(0, 0.005, -0.95, -0.1));
+    } else if (si === 1) {
+      for (const sd of [-1, 1]) body.add(roundedBox(0.07, 0.03, 0.75, 0.012, 1), TRS(sd * 0.06, 0, -0.95, -0.06, sd * 0.1));
+      body.add(roundedBox(0.22, 0.03, 0.3, 0.015, 1), TRS(0, 0, -0.7, -0.08));
+    } else {
+      body.add(roundedBox(0.2, 0.035, 0.6, 0.016, 1), TRS(0, 0.04, -0.82, -0.32));
+    }
+    // a slim neck so the head does not sit on the body like a ball
+    body.add(sphere(0.2, 8, 6), TRS(0, 0.12, 0.34, 0, 0, 0, 0.9, 0.9, 1.1));
     const beak = new MeshBuilder();
     beak.add(cylinder(0.012, 0.085, 0.28, 8), TRS(0, 0.18, 0.84, Math.PI / 2));
     const belly = new MeshBuilder();
@@ -2167,7 +2323,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     return {
       body: up(body.done()[0]), beak: up(beak.done()[0]), belly: sp.belly ? up(belly.done()[0]) : null,
       mMain: mat(sp.main, { spec: 0.22, shine: 30 }), mBelly: mat(sp.belly ?? sp.main, { spec: 0.2, shine: 30 }),
-      mWing: mat(sp.wing, { spec: 0.18, shine: 26 }), mBeak: mat(sp.beak, { spec: 0.4, shine: 50 }),
+      mWing: mat(sp.wing, { spec: 0.18, shine: 26 }), mTip: mat(si === 0 ? "#2a2c33" : sp.wing, { spec: 0.18, shine: 26 }), mBeak: mat(sp.beak, { spec: 0.4, shine: 50 }),
     };
   });
   interface Bird {
@@ -2327,12 +2483,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       }
     }
   };
-  const birdM = mat4(), wingLocal = mat4(), wingW = mat4();
+  const birdM = mat4(), wingLocal = mat4(), wingW = mat4(), wingH = mat4();
   const drawBirds = () => {
     if (nightK > 0.6) return;
     for (const b of birds) {
       const dx = b.x - camX, dz = b.z - camZ;
-      if (dx * dx + dz * dz > 9000) continue;
+      if (dx * dx + dz * dz > (lite ? 4200 : 9000)) continue;
+      if (!renderer.boxVisible(b.x - 1.6, b.x + 1.6, b.y - 1, b.y + 1, b.z - 1.6, b.z + 1.6)) continue;
       const S = SPECIES[b.sp], M = SPM[b.sp];
       rotEuler(gemRot, b.pitch, b.yaw, b.bank);
       fromTRS(birdM, [b.x, b.y, b.z], gemRot, [S.scale, S.scale, S.scale]);
@@ -2340,12 +2497,25 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (M.belly) renderer.draw(M.belly, birdM, M.mBelly);
       renderer.draw(M.beak, birdM, M.mBeak);
       renderer.draw(birdShared.eyes, birdM, birdDark);
+      if (b.mode === "perch" || (b.mode === "land" && b.y < gy(b.sp) + 1.1)) renderer.draw(birdShared.legs, birdM, M.mBeak);
       const folded = b.mode === "perch";
+      const split = !lite && !folded && dx * dx + dz * dz < 3600;
+      // the hand follows the arm a fraction of a beat later, and bends further, so the tips whip like real wings
+      const lag = split ? (b.mode === "circle" && S.glide > 0.5 && b.flap < 0.5 ? b.flap * 0.8 : 0.2 + 0.95 * Math.sin(b.ph * S.flapHz - 0.85)) : 0;
       for (const sgn of [-1, 1]) {
         rotEuler(gemRot, 0, folded ? sgn * -0.04 : 0, sgn * b.flap);
         fromTRS(wingLocal, [sgn * 0.14, 0.08, 0.12], gemRot, [folded ? 0.45 : 1, 1, folded ? 0.9 : 1]);
         multiply(wingW, birdM, wingLocal);
-        renderer.draw(sgn < 0 ? wingL : wingR, wingW, M.mWing);
+        if (split) {
+          renderer.draw(sgn < 0 ? armL : armR, wingW, M.mWing);
+          // the wrist sits at the end of the arm: pivot the hand there
+          rotEuler(gemRot, 0, 0, sgn * (lag - b.flap) * 0.9);
+          fromTRS(wingLocal, [sgn * 0.62, 0, -0.02], gemRot, [1, 1, 1]);
+          multiply(wingH, wingW, wingLocal);
+          renderer.draw(sgn < 0 ? handL : handR, wingH, M.mTip);
+        } else {
+          renderer.draw(sgn < 0 ? wingL : wingR, wingW, M.mWing);
+        }
       }
     }
   };
@@ -2512,6 +2682,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     for (const f of frogs) {
       const dx = f.x - camX, dz = f.z - camZ;
       if (dx * dx + dz * dz > 5200) continue;
+      if (!renderer.boxVisible(f.x - 1.2, f.x + 1.2, f.y - 0.3, f.y + 2, f.z - 1.2, f.z + 1.2)) continue;
       const S = 0.42 * f.sz;
       let pitch = 0, air = 0;
       if (f.mode === "hop") {
@@ -2545,72 +2716,16 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
   };
 
-  // ---- golden stars to collect: along the roads, up on the ramps, out in the meadow and one in the middle of every pond
-  interface Star { x: number; z: number; y: number; got: boolean; ph: number }
-  const stars: Star[] = [];
-  {
-    const sr = mulberry32(31337);
-    const addStar = (x: number, z: number, y: number) => stars.push({ x, z, y, got: false, ph: sr() * 6.28 });
-    ROADS.forEach((rd, ri) => {
-      const n = ri === 0 ? 12 : 2;
-      for (let k = 0; k < n; k++) {
-        const p = rd.pts[Math.floor(((k + 0.5) / n) * rd.pts.length) % rd.pts.length];
-        if (p) addStar(p[0], p[1], 0.95);
-      }
-    });
-    for (const rp of terrain.ramps) {
-      if (plaza && Math.hypot(rp.x - plaza.x, rp.z - plaza.z) < plaza.R) continue; // nothing floats over the bridge
-      const ex = rp.x + Math.sin(rp.yaw) * (rp.len / 2 + 3.2), ez = rp.z + Math.cos(rp.yaw) * (rp.len / 2 + 3.2);
-      addStar(ex, ez, rp.height + 1.5);
-    }
-    for (const q of ponds) addStar(q.x, q.z, 0.85);
-    // one in the middle of the river, well clear of the bridge: a reward for wading
-    if (river.pts.length > 30) for (const f of [0.2, 0.85]) { const q = river.pts[Math.floor(river.pts.length * f)]; addStar(q.x, q.z, 0.85); }
-    for (let k = 0; k < 600 && stars.length < 34; k++) {
-      const a = sr() * 6.28, d = 14 + sr() * (PLAY_R - 24);
-      const x = Math.cos(a) * d, z = Math.sin(a) * d;
-      if (free(x, z, 2.2) && ponds.every((q) => Math.hypot(q.x - x, q.z - z) > q.r * 1.4 + 2)) addStar(x, z, 0.95);
-    }
-  }
-  const coinMesh = up((() => { const b = new MeshBuilder(); b.add(cylinder(0.5, 0.5, 0.09, 20), TRS(0, 0, 0, Math.PI / 2)); b.add(torus(0.5, 0.05, 20, 8), TRS(0, 0, 0, Math.PI / 2)); return b.done()[0]; })());
-  const starGold = mat("#f0b81c", { spec: 0.95, shine: 90, emissive: 0.32 });
-  let starsGot = 0;
+  // (the golden stars are gone: the world is for driving, not for collecting points)
   let toastText = "", toastSeq = 0;
   const toast = (t: string) => { toastText = t; toastSeq++; };
   let airT = 0, frogsHopped = 0, lastSplashToast = -99;
-  const starM = mat4();
   const stepStars = (dt: number) => {
-    for (const st of stars) {
-      if (st.got) continue;
-      const dx = st.x - state.x, dz = st.z - state.z;
-      if (dx * dx + dz * dz < 3.2 * 3.2 && Math.abs(st.y - (state.y + 0.9)) < 1.7) {
-        st.got = true;
-        starsGot++;
-        audio.chime(starsGot % 6);
-        for (let i = 0; i < 16; i++) {
-          const a = Math.random() * 6.28, sp = 2 + Math.random() * 3;
-          emitSpark(st.x, st.y, st.z, Math.cos(a) * sp, 1 + Math.random() * 3, Math.sin(a) * sp, 0.26, [1, 0.82 + Math.random() * 0.15, 0.25], 0.8, 8);
-        }
-        toast(starsGot === stars.length ? "ALL " + stars.length + " STARS! You are a legend" : "Star " + starsGot + " / " + stars.length);
-      }
-    }
     // air time and big splashes get a cheer
     if (!state.grounded) airT += dt;
     else {
       if (airT > 0.9 && state.speed > 1) toast("Airtime " + airT.toFixed(1) + " s");
       airT = 0;
-    }
-  };
-  const drawStars = () => {
-    for (const st of stars) {
-      if (st.got) continue;
-      const dx = st.x - camX, dz = st.z - camZ;
-      if (dx * dx + dz * dz > 7000) continue;
-      const bob = Math.sin(time * 2 + st.ph) * 0.12;
-      rotEuler(gemRot, 0, time * 2.2 + st.ph, 0);
-      fromTRS(starM, [st.x, st.y + bob, st.z], gemRot, [1, 1, 1]);
-      renderer.draw(coinMesh, starM, starGold);
-      pushGlow(st.x, st.y + bob, st.z, [1, 0.8, 0.28], 1.5 + 0.2 * Math.sin(time * 5 + st.ph), 0.5 + 0.3 * nightK);
     }
   };
 
@@ -2699,8 +2814,14 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   let time = 0;
   let camX = START.x, camZ = START.z;
   let lastW = 0, lastH = 0;
-  let dprCap = Math.min(window.devicePixelRatio || 1, 1.5);
-  let slowFrames = 0;
+  // render scale: the device pixel ratio, capped by a pixel budget (a big or high-density screen would otherwise ask the GPU for 4-6 million
+  // heavily shaded pixels), then trimmed further by the frame-time controller below. The CSS size never changes.
+  const dprCap = Math.min(window.devicePixelRatio || 1, lite ? 1 : 1.5);
+  const PIXEL_BUDGET = lite ? 0.95e6 : 2.3e6;
+  let resScale = 1;
+  const MIN_SCALE = 0.45;
+  const effDpr = () => Math.max(0.3, Math.min(dprCap, Math.sqrt(PIXEL_BUDGET / Math.max(1, lastW * lastH))) * resScale);
+  let ema = 0, warm = 0, cool = 1.5, downs = 0;
   let infoClock = 0;
 
   // sound + juice
@@ -3053,9 +3174,15 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
     carVsBreakables();
     // wooden planks: a knock for every plank the wheels roll over, louder and faster with speed
-    if (bridgeSpec && state.grounded && state.speed > 1.5) {
-      const bs = bridgeSpec;
-      if (Math.abs(state.x - bs.x) < bs.half && Math.abs(state.z - bs.z) < bs.bw / 2) {
+    if (state.grounded && state.speed > 1.5) {
+      let onDeck = false;
+      for (const q of terrain.bridges) {
+        const dx = state.x - q.x, dz = state.z - q.z;
+        if (Math.abs(dx) > q.span / 2 + 3 || Math.abs(dz) > q.span / 2 + 3) continue;
+        const u = dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw), v = dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw);
+        if (Math.abs(u) < q.span / 2 + q.ramp * 0.5 && Math.abs(v) < q.width / 2) { onDeck = true; break; }
+      }
+      if (onDeck) {
         plankAcc += state.speed * dt;
         if (plankAcc > 0.92) {
           plankAcc -= 0.92;
@@ -3100,13 +3227,23 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
 
   /** which sound a prop makes when it is hit: letters and blocks are stone (a brick-like clunk), lamps ring, lanterns clink */
   const propSound = (k: PropKind): BumpKind => (k === "letter" || k === "block" ? "brick" : k === "lamp" ? "lamp" : k === "bench" || k === "log" ? "wood" : k === "lantern" ? "metal" : k);
+  let toyStep = 0;
   const stepToys = (dt: number) => {
-    for (const p of propList) stepProp(p, dt, supportFor(p, propList, terrain), events);
+    // sleeping props are only re-checked now and then (did the crate under them move?); everything awake is stepped every time
+    toyStep++;
+    for (let i = 0; i < propList.length; i++) {
+      const p = propList[i];
+      if (p.asleep && ((toyStep + i) & 7) !== 0) { p.hitT += dt; continue; }
+      stepProp(p, dt, supportFor(p, propList, terrain), events);
+    }
+    // pairs: only props that are awake look for partners (awake-awake pairs are visited once)
     for (let i = 0; i < propList.length; i++) {
       const a = propList[i];
-      for (let j = i + 1; j < propList.length; j++) {
+      if (a.asleep) continue;
+      for (let j = 0; j < propList.length; j++) {
+        if (j === i) continue;
         const b = propList[j];
-        if (a.asleep && b.asleep) continue;
+        if (!b.asleep && j < i) continue;
         propPair(a, b, events);
       }
     }
@@ -3288,7 +3425,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
 
     // snapped shadow-map centre (so shadows do not shimmer), then work out which prop cells are worth drawing
-    const texel = (renderer.shadowHalf * 2) / 512;
+    const texel = (renderer.shadowHalf * 2) / renderer.shadowTexels;
     renderer.shadowCenter[0] = Math.round(state.x / texel) * texel;
     renderer.shadowCenter[1] = Math.round(state.z / texel) * texel;
     const scx = renderer.shadowCenter[0], scz = renderer.shadowCenter[1];
@@ -3377,7 +3514,6 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     drawBreakables(false);
     drawBirds();
     drawFrogs();
-    drawStars();
     drawBoards();
     // gems
     zones.forEach((q, i) => {
@@ -3539,7 +3675,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     const h = window.innerHeight;
     if (w === lastW && h === lastH) return;
     lastW = w; lastH = h;
-    renderer.setSize(w, h, dprCap);
+    renderer.setSize(w, h, effDpr());
   };
   resize();
   window.addEventListener("resize", resize);
@@ -3732,12 +3868,14 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         const col: Vec3 = [0.7 + 0.25 * f.hue, 1, 0.3 + 0.25 * f.hue];
         pushGlow(f.x, py, f.z, col, 0.3 + 0.1 * on, on * on * e);
         pushGlow(f.x, py, f.z, col, 1.5, 0.22 * on * e);
-        pushGlow(f.x, 0.08, f.z, [0.3, 0.9, 0.3], 2.4, 0.1 * on * e);
+        if (!lite) pushGlow(f.x, 0.08, f.z, [0.3, 0.9, 0.3], 2.4, 0.1 * on * e);
       }
     }
   };
 
   const PSTEP = 1 / 120;
+  // never spend more than this many physics steps on one frame: a slow phone then plays in slight slow motion instead of spiralling down
+  const MAX_STEPS = lite ? 5 : 14;
   let acc = 0;
   const IFIELDS = ["x", "y", "z", "h", "pitch", "roll", "heave", "steer", "wheelF", "wheelR"] as const;
   const prevS: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -3747,6 +3885,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   let idle = false;
   let raf = 0;
   let last = performance.now();
+  let lastRender = 0;
   let first = true;
   const frame = (now: number) => {
     if (disposed) return;
@@ -3757,27 +3896,39 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       opts.onFail?.();
       return;
     }
+    // never render faster than 60 fps (120/144 Hz screens would do twice the work for nothing)
+    if (now - lastRender < 15.2) return;
+    lastRender = now - ((now - lastRender) % 16.667);
+    if (lastRender > now) lastRender = now;
     // parked with nothing moving: 30 fps is plenty, and halves the work (battery, fans)
     if (idle && now - last < 30) return;
     let dt = (now - last) / 1000;
     last = now;
-    dt = dt > 0.5 ? 0.016 : Math.min(dt, 0.05);
-    // adaptive resolution: a sustained dip under ~40 fps lowers the render scale (the CSS size stays the same)
-    if (dt > 0.026 && dt < 0.2) slowFrames++; else slowFrames = Math.max(0, slowFrames - 1);
-    if (nature && slowFrames > 22 && nature.grassDraw > 2) {
-      nature.grassDraw--;
-      slowFrames = 0;
+    dt = dt > 0.5 ? 0.016 : Math.max(0, Math.min(dt, 0.05));
+    // frame-time controller: if the smoothed frame time stays above ~46 fps, shave the render scale (and every other time the meadow)
+    // until it holds. Parked frames (30 fps by design) and hiccups (tab switches, shader compiles) do not count.
+    if (!idle && dt < 0.2) {
+      warm++;
+      ema = ema ? ema + (dt - ema) * 0.08 : dt;
     }
-    if (slowFrames > 36 && dprCap > 0.6) {
-      dprCap = Math.max(0.6, dprCap - 0.2);
-      slowFrames = 0;
-      renderer.setSize(lastW, lastH, dprCap);
+    cool -= dt;
+    if (warm > 45 && cool <= 0 && ema > 0.0215) {
+      const f = Math.max(0.75, Math.min(0.93, 0.0175 / ema));
+      downs++;
+      if (nature && downs % 2 === 0 && nature.grassDraw > (lite ? 1 : 2)) nature.grassDraw--;
+      else if (resScale > MIN_SCALE) {
+        resScale = Math.max(MIN_SCALE, resScale * f);
+        renderer.setSize(lastW, lastH, effDpr());
+      } else if (nature && nature.grassDraw > 1) nature.grassDraw--;
+      cool = 1.2;
+      ema = 0;
+      warm = 30;
     }
     time += dt;
     // fixed 120 Hz physics: the result never depends on the frame rate (same grip, same jumps, no tunnelling)
     acc += dt;
     let nSteps = 0;
-    while (acc >= PSTEP && nSteps < 14) {
+    while (acc >= PSTEP && nSteps < MAX_STEPS) {
       for (let k = 0; k < IFIELDS.length; k++) prevS[k] = state[IFIELDS[k]];
       for (let k = 0; k < 4; k++) prevWY[k] = state.wheelY[k];
       stepCarWorld(PSTEP);
@@ -3785,7 +3936,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       acc -= PSTEP;
       nSteps++;
     }
-    if (nSteps >= 14) acc = 0;
+    if (nSteps >= MAX_STEPS) acc = 0;
     updateZones(dt);
     stepBirds(calm || nightK > 0.6 ? 0 : dt);
     // chimney smoke: slow grey puffs that rise and drift on the wind (only for chimneys near the buggy)
@@ -3855,8 +4006,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         night: nightApplied < 0 ? 0 : nightApplied,
         phase: phaseAt(clock / T_CYCLE),
         hour: (clock / T_CYCLE) * 24,
-        stars: starsGot,
-        starsTotal: stars.length,
+        stars: 0,
+        starsTotal: 0,
         toast: toastText,
         toastSeq,
       });
@@ -3867,7 +4018,6 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
   };
   raf = requestAnimationFrame(frame);
-
 
   return {
     setAxis(t, s) { axisT = clamp(t, -1, 1); axisS = clamp(s, -1, 1); },

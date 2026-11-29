@@ -30,6 +30,28 @@ export interface Ramp {
   height: number;
 }
 
+/** a bridge: a level deck between two smooth S-shaped approaches (no kink, so the buggy never kicks off the crest) */
+export interface Bridge {
+  x: number;
+  z: number;
+  /** direction of travel: (sin yaw, cos yaw) */
+  yaw: number;
+  /** drivable width (rail to rail) */
+  width: number;
+  /** length of the level deck */
+  span: number;
+  /** length of each approach */
+  ramp: number;
+  height: number;
+}
+/** height of a bridge at distance a (>= 0) from its middle along the road */
+export const bridgeProfile = (b: { span: number; ramp: number; height: number }, a: number): number => {
+  const e = a - b.span / 2;
+  if (e <= 0) return b.height;
+  if (e >= b.ramp) return 0;
+  return b.height * 0.5 * (1 + Math.cos((Math.PI * e) / b.ramp));
+};
+
 /** a pond basin: the ground dips below the meadow inside an irregular outline */
 export interface Basin { x: number; z: number; r: number; a: number; b: number; d: number }
 /** outline radius of a pond in direction th (the same formula the mesh and the turf cut-out use) */
@@ -42,9 +64,21 @@ export const basinFrac = (f: number) => {
 
 export class Terrain {
   ramps: Ramp[] = [];
+  bridges: Bridge[] = [];
   basins: Basin[] = [];
   at(x: number, z: number): number {
     let best = 0;
+    for (const b of this.bridges) {
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx) > b.span / 2 + b.ramp + b.width || Math.abs(dz) > b.span / 2 + b.ramp + b.width) continue;
+      const s = Math.sin(b.yaw), c = Math.cos(b.yaw);
+      const u = dx * s + dz * c;
+      const v = dx * c - dz * s;
+      const edge = clamp((b.width / 2 + 0.5 - Math.abs(v)) / 0.5, 0, 1);
+      if (edge <= 0) continue;
+      const h = bridgeProfile(b, Math.abs(u)) * edge;
+      if (h > best) best = h;
+    }
     for (const r of this.ramps) {
       const dx = x - r.x, dz = z - r.z;
       const s = Math.sin(r.yaw), c = Math.cos(r.yaw);

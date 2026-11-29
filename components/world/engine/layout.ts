@@ -145,26 +145,88 @@ function buildRoads(): Road[] {
 
 export const ROADS: Road[] = buildRoads();
 
-/** shortest distance from (x, z) to the edge of any road (negative inside the road surface) */
-export function roadClearance(x: number, z: number): number {
-  let best = 1e9;
+// roadClearance is asked tens of thousands of times while the island is being built: a coarse grid of road segments makes each question
+// look at a handful of segments instead of all ~1000 (the answer is identical; far-away points fall back to the full scan).
+const GRID_CELL = 8;
+const GRID_NEAR = 12;
+let segData: { ax: number; az: number; bx: number; bz: number; hw: number }[] | null = null;
+let segGrid: Map<number, number[]> | null = null;
+const cellKey = (cx: number, cz: number) => (cx + 512) * 1024 + (cz + 512);
+
+function buildSegGrid() {
+  const segs: { ax: number; az: number; bx: number; bz: number; hw: number }[] = [];
   for (const rd of ROADS) {
     const p = rd.pts;
     const n = p.length;
     const lim = rd.closed ? n : n - 1;
-    const hw = rd.width / 2;
     for (let i = 0; i < lim; i++) {
       const a = p[i], b = p[(i + 1) % n];
-      const dx = b[0] - a[0], dz = b[1] - a[1];
-      const l2 = dx * dx + dz * dz || 1;
-      let t = ((x - a[0]) * dx + (z - a[1]) * dz) / l2;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = a[0] + dx * t - x, ez = a[1] + dz * t - z;
-      const d = Math.hypot(ex, ez) - hw;
-      if (d < best) best = d;
+      segs.push({ ax: a[0], az: a[1], bx: b[0], bz: b[1], hw: rd.width / 2 });
     }
   }
+  const grid = new Map<number, number[]>();
+  segs.forEach((sg, i) => {
+    const m = GRID_NEAR + sg.hw + 0.5;
+    const x0 = Math.floor((Math.min(sg.ax, sg.bx) - m) / GRID_CELL), x1 = Math.floor((Math.max(sg.ax, sg.bx) + m) / GRID_CELL);
+    const z0 = Math.floor((Math.min(sg.az, sg.bz) - m) / GRID_CELL), z1 = Math.floor((Math.max(sg.az, sg.bz) + m) / GRID_CELL);
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const k = cellKey(cx, cz);
+        const l = grid.get(k);
+        if (l) l.push(i);
+        else grid.set(k, [i]);
+      }
+    }
+  });
+  segData = segs;
+  segGrid = grid;
+}
+
+function segDist(sg: { ax: number; az: number; bx: number; bz: number; hw: number }, x: number, z: number): number {
+  const dx = sg.bx - sg.ax, dz = sg.bz - sg.az;
+  const l2 = dx * dx + dz * dz || 1;
+  let t = ((x - sg.ax) * dx + (z - sg.az) * dz) / l2;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const ex = sg.ax + dx * t - x, ez = sg.az + dz * t - z;
+  return Math.hypot(ex, ez) - sg.hw;
+}
+
+/** shortest distance from (x, z) to the edge of any road (negative inside the road surface) */
+export function roadClearance(x: number, z: number): number {
+  if (!segGrid || !segData) buildSegGrid();
+  const segs = segData!;
+  let best = 1e9;
+  const list = segGrid!.get(cellKey(Math.floor(x / GRID_CELL), Math.floor(z / GRID_CELL)));
+  if (list) {
+    for (let k = 0; k < list.length; k++) {
+      const d = segDist(segs[list[k]], x, z);
+      if (d < best) best = d;
+    }
+    if (best <= GRID_NEAR) return best;
+  }
+  best = 1e9;
+  for (let i = 0; i < segs.length; i++) {
+    const d = segDist(segs[i], x, z);
+    if (d < best) best = d;
+  }
   return best;
+}
+
+/** the nearest road edge to (x, z) with that road's direction of travel and width (used to find where the river crosses a road) */
+export function roadNearest(x: number, z: number): { d: number; tx: number; tz: number; w: number; px: number; pz: number } {
+  if (!segGrid || !segData) buildSegGrid();
+  const segs = segData!;
+  let best = 1e9, bi = 0;
+  for (let i = 0; i < segs.length; i++) {
+    const d = segDist(segs[i], x, z);
+    if (d < best) { best = d; bi = i; }
+  }
+  const sg = segs[bi];
+  const l = Math.hypot(sg.bx - sg.ax, sg.bz - sg.az) || 1;
+  const dx = sg.bx - sg.ax, dz = sg.bz - sg.az;
+  let t = ((x - sg.ax) * dx + (z - sg.az) * dz) / (dx * dx + dz * dz || 1);
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return { d: best, tx: dx / l, tz: dz / l, w: sg.hw * 2, px: sg.ax + dx * t, pz: sg.az + dz * t };
 }
 
 /** where the buggy is: x / z on the island (north = -z) and heading h (radians; forward = (sin h, cos h)) */

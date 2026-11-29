@@ -30,6 +30,7 @@ const CSS = `
   box-shadow:0 24px 44px -16px rgba(44,38,32,.38),0 0 34px -12px var(--ac),0 1px 0 rgba(255,255,255,.95) inset,0 0 0 1px rgba(255,255,255,.7) inset;
   transition:box-shadow .6s ease,transform .5s cubic-bezier(.3,1.5,.5,1)}
 .nv-shell[data-hover="1"]{transform:translateY(-2px)}
+@media (pointer:coarse){.nv-shell,.nv-brand,.nv-cta{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}.nv-shell::before{animation:none}}
 /* a slowly travelling aurora hairline around the dock */
 .nv-shell::before{content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1.5px;z-index:-1;pointer-events:none;
   background:linear-gradient(100deg,#f59e0b,#fb7185,#a78bfa,#38bdf8,#34d399,#f59e0b);background-size:300% 100%;animation:nv-flow 6s linear infinite;

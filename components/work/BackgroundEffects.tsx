@@ -137,7 +137,7 @@ export const BackgroundEffects: React.FC = () => {
 
       {/* Subtle Warm Gradient Lighting Orbs */}
       <div
-        className="pointer-events-none fixed -top-32 left-1/3 w-[650px] h-[650px] rounded-full blur-[140px] anim-pulse-glow"
+        className="pointer-events-none fixed hidden md:block -top-32 left-1/3 w-[650px] h-[650px] rounded-full blur-[140px] anim-pulse-glow"
         style={{
           background:
             "radial-gradient(circle, rgba(254, 243, 199, 0.45) 0%, rgba(245, 158, 11, 0.18) 45%, transparent 70%)",
@@ -146,7 +146,7 @@ export const BackgroundEffects: React.FC = () => {
       />
 
       <div
-        className="pointer-events-none fixed bottom-10 right-1/4 w-[600px] h-[600px] rounded-full blur-[150px] anim-pulse-glow"
+        className="pointer-events-none fixed hidden md:block bottom-10 right-1/4 w-[600px] h-[600px] rounded-full blur-[150px] anim-pulse-glow"
         style={{
           animationDelay: "-6s",
           background:

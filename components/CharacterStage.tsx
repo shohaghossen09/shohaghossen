@@ -25,6 +25,30 @@ interface Particle {
   alpha: number;
 }
 
+/** the plain studio wall around the character, sampled from a frame (top, and bottom, on the left edge where nobody stands): used to extend the picture on tall phone screens */
+type Wall = [number, number, number, number, number, number];
+let probe: CanvasRenderingContext2D | null = null;
+function sampleWall(img: HTMLImageElement): Wall {
+  if (!probe) {
+    const c = document.createElement("canvas");
+    c.width = 2;
+    c.height = 1;
+    probe = c.getContext("2d", { willReadFrequently: true });
+  }
+  const out: Wall = [170, 160, 150, 170, 160, 150];
+  if (!probe) return out;
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  try {
+    probe.clearRect(0, 0, 2, 1);
+    probe.drawImage(img, 0, 0, iw * 0.16, ih * 0.1, 0, 0, 1, 1);
+    probe.drawImage(img, 0, ih * 0.86, iw * 0.16, ih * 0.12, 1, 0, 1, 1);
+    const d = probe.getImageData(0, 0, 2, 1).data;
+    return [d[0], d[1], d[2], d[4], d[5], d[6]];
+  } catch {
+    return out;
+  }
+}
+
 export const CharacterStage: React.FC<CharacterStageProps> = ({
   scrollProgress,
   onTimeUpdate,
@@ -43,6 +67,9 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
 
   const [isReady, setIsReady] = useState(false);
   const particlesRef = useRef<Particle[]>([]);
+  const wallsRef = useRef<Map<HTMLImageElement, Wall>>(new Map());
+  const smoothWallRef = useRef<Wall | null>(null);
+  const sizeRef = useRef<[number, number] | null>(null);
 
   // Update target progress from scroll with bounds
   useEffect(() => {
@@ -89,15 +116,63 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
 
-    // object-fit: cover scaling
-    const scale = Math.max(cw / iw, ch / ih);
-    const dw = iw * scale;
-    const dh = ih * scale;
-    const dx = (cw - dw) / 2;
-    const dy = (ch - dh) / 2;
-
-    // Draw background character frame
-    ctx.drawImage(img, dx, dy, dw, dh);
+    const portrait = cw / ch < 0.8;
+    if (portrait) {
+      // phones held upright: the frame is wide, so covering the screen would blow the character up and crop him. Instead the picture
+      // is shown at a size where he fits, up in the top part of the screen (the headline sits under him), and the plain studio wall
+      // is extended around it with soft fades, so there is no visible edge.
+      let wall = wallsRef.current.get(img);
+      if (!wall) {
+        wall = sampleWall(img);
+        wallsRef.current.set(img, wall);
+      }
+      // the studio light drifts a little from frame to frame: ease towards it so the extended wall never flickers
+      const sm = smoothWallRef.current;
+      if (!sm) smoothWallRef.current = [...wall] as Wall;
+      else for (let i = 0; i < 6; i++) sm[i] += (wall[i] - sm[i]) * 0.1;
+      const cur = smoothWallRef.current as Wall;
+      const [tr, tg, tb, mr, mg, mb] = cur.map(Math.round);
+      const s = Math.min(cw / (iw * 0.58), (ch * 0.6) / ih);
+      const dw = iw * s;
+      const dh = ih * s;
+      const dx = (cw - dw) / 2;
+      const dy = ch * 0.08;
+      // the wall runs from its top colour down to the colour of the frame's own bottom edge, and carries on at that colour below it
+      const bg = ctx.createLinearGradient(0, 0, 0, dy + dh);
+      bg.addColorStop(0, `rgb(${tr},${tg},${tb})`);
+      bg.addColorStop(1, `rgb(${mr},${mg},${mb})`);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, cw, dy + dh);
+      ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
+      ctx.fillRect(0, dy + dh - 1, cw, ch - dy - dh + 1);
+      ctx.drawImage(img, dx, dy, dw, dh);
+      const at = (y: number) => {
+        const k = Math.max(0, Math.min(1, (y - 0) / (dy + dh)));
+        return [tr + (mr - tr) * k, tg + (mg - tg) * k, tb + (mb - tb) * k].map(Math.round);
+      };
+      // soft top and bottom edges
+      const [r1, g1, b1] = at(dy);
+      const top = ctx.createLinearGradient(0, dy, 0, dy + dh * 0.12);
+      top.addColorStop(0, `rgba(${r1},${g1},${b1},1)`);
+      top.addColorStop(1, `rgba(${r1},${g1},${b1},0)`);
+      ctx.fillStyle = top;
+      ctx.fillRect(0, dy, cw, dh * 0.12);
+      const [r2, g2, b2] = at(dy + dh);
+      const bot = ctx.createLinearGradient(0, dy + dh * 0.74, 0, dy + dh);
+      bot.addColorStop(0, `rgba(${r2},${g2},${b2},0)`);
+      bot.addColorStop(1, `rgba(${r2},${g2},${b2},1)`);
+      ctx.fillStyle = bot;
+      ctx.fillRect(0, dy + dh * 0.74, cw, dh * 0.26 + 1);
+    } else {
+      // object-fit: cover scaling
+      const scale = Math.max(cw / iw, ch / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      const dx = (cw - dw) / 2;
+      const dy = (ch - dh) / 2;
+      // Draw background character frame
+      ctx.drawImage(img, dx, dy, dw, dh);
+    }
 
     // Draw integrated ambient dust particles in the same render pass
     const particles = particlesRef.current;
@@ -128,9 +203,14 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 768 ? 1.5 : 2);
     const displayWidth = window.innerWidth;
     const displayHeight = window.innerHeight;
+    // phones: the address bar sliding away changes innerHeight by a few dozen pixels on every scroll; re-allocating the canvas for that
+    // would stutter, so only a real change of size counts
+    const last = sizeRef.current;
+    if (last && last[0] === displayWidth && Math.abs(last[1] - displayHeight) < 140 && canvas.width > 0) return;
+    sizeRef.current = [displayWidth, displayHeight];
 
     const targetWidth = Math.round(displayWidth * dpr);
     const targetHeight = Math.round(displayHeight * dpr);
@@ -283,8 +363,9 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
 
   return (
     <div
-      className="fixed inset-0 w-screen h-screen overflow-hidden pointer-events-none select-none z-0"
+      className="fixed inset-0 w-screen overflow-hidden pointer-events-none select-none z-0"
       style={{
+        height: "100dvh",
         background:
           "radial-gradient(ellipse at 50% 45%, #b8aca0 0%, #aa9e92 50%, #998e83 100%)",
       }}

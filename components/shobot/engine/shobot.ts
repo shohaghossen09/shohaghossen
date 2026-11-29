@@ -83,7 +83,7 @@ export async function createShobot(opts: ShobotOptions): Promise<ShobotInstance>
   const layout = () => {
     vw = window.innerWidth;
     vh = window.innerHeight;
-    scale = vw < 640 ? 0.74 : 1;
+    scale = vw < 400 ? 0.58 : vw < 640 ? 0.64 : 1;
     W = Math.round(BASE_W * scale);
     H = Math.round(BASE_H * scale);
     const foot = FOOT_MARGIN * scale;

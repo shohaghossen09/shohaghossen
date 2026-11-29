@@ -169,3 +169,33 @@ A new area added next to the realistic island, not instead of it. `findClear` gi
 - **Explosive red drums** (`explode()` in world.ts): fireball glows, flame blobs, sparks, dust, camera shake, a shockwave (`blastProp`) that throws nearby props and the car, and a chain reaction to neighbouring drums. Two drums stand beside the name on the plaza. Sound: `blast` in audio.ts (crack, 50-180 Hz thump, crackle, falling stones).
 - **River** shader (nature.ts, stylised branch): glowing aqua fringe at the banks, teal to deep navy toward the middle, thin white wavy contour lines.
 - **Bridge**: the planks knock under the wheels (one wood hit per plank, scaled by speed) and kick up a little dust.
+
+## Round 10: smooth on phones
+- **Quality tier ("lite")**: chosen automatically for touch screens, <=4 GB devices and <=4 cores (`?q=low` / `?q=high` in the address bar forces one). Lite = render scale 1.0 (was up to 1.5), 256 px shadow map, no multisampling, a thinner meadow, cheaper surface/water shaders (`#ifdef LITE` in nature.ts / renderer.ts; same look, fewer noise lookups per pixel), fewer glow sprites.
+- **Adaptive scale** reacts faster on phones (under ~33 fps for half a second steps the meadow, then the render scale, down to 0.5).
+- **Draw calls** per frame cut from ~780 to ~250: barrels/hay/shards, birds, coins and frogs are now frustum-culled (and shadow-culled to the shadow window).
+- **Physics**: sleeping props are no longer stepped or pair-tested every 1/120 s (CPU for props went from ~40 ms to ~1.5 ms per simulated second when parked); at most 5 physics steps per frame on phones, so a slow frame plays in slight slow motion instead of snowballing.
+- **Tyre-track texture** (2 MB) is uploaded every 4th frame on phones.
+- **CSS**: no `backdrop-filter` blur over the canvas on touch screens (dock, HUD pills, panels): the blur was recomputed every frame.
+
+## Round 11: smoothness on every device
+Measured with a software renderer (relative frame cost): grass ~45%, surface shaders ~30%, shadows and water minor.
+- **Cheap sky reflections**: every pixel used to evaluate the full procedural sky (clouds, stars, moon noise) just for a faint reflection. Matte surfaces now use `skyCheap()`; only glossy ones (car paint, glass: `uSpecW > 0.45`) keep the full sky. About 30% less frame cost on its own.
+- **Meadow**: 5 chunks instead of 7 on desktop (3 on phones); the blade vertex shader drops blades with no grass under them before doing any work; wind noise is simplified on phones.
+- **Dynamic resolution**: the render scale is capped by a pixel budget (2.3 M pixels desktop, 0.95 M phones; a 4K or 3x phone screen no longer asks for 6 M heavily shaded pixels), and a frame-time controller trims it (and every other step the meadow) whenever the smoothed frame time stays above ~46 fps. Parked frames, tab switches and shader compiles are ignored.
+- **60 fps cap**: 120/144 Hz screens no longer do double the work for nothing.
+- `roadClearance` uses a segment grid (identical results, faster island build).
+- Test switches: `?q=low` / `?q=high` after `/about`.
+
+## Round 12: river end to end, bridges, one water, denser meadow, funnier SHOBOT
+- **Golden stars and their counter removed** (world.ts, AboutWorld.tsx).
+- **River runs the whole island** (north shore to south shore): a searched winding path that crosses each road at a good angle, widens towards the sea and slopes down into it. Sandy banks, wet sand under the water, pebbles and reeds on the banks. The grass mask follows the real width at every point.
+- **Bridges**: one at every road crossing and one at the plaza, all from `terrain.bridges` (physics.ts `Bridge` + `bridgeProfile`). A level deck with a smooth S-curve approach (no kink for the wheels), planks, beams, piles in the water, posts and two rails each side. The rails are real colliders (`Circle.h` = deck + 1.05) so the buggy cannot drive off the side; planks knock under the wheels.
+- **One water**: sea, river and ponds share one shader branch (same colour model, same waves: two crossing swells + two scales of ripples; the stylised river branch is gone). Ponds are deeper-tinted to match.
+- **Name at the start**: the stone SHOHAG / HOSSEN letters are also placed on the clearest grass patch in front of the start roundabout (searched at build time so they never block a road).
+- **Meadow** about 1.7x denser around the buggy (4 near chunks in a 36 u window on desktop, 3 in 30 u on phones; far layer unchanged).
+- **Backface culling** is now on for solid meshes in the realistic pass (`Renderer.cullReal`, `Material.twoSided` to opt out; leaf cards (flutter/sway) stay double sided). Checked by screenshot diff with culling on/off.
+- **Birds**: wings are arm + hand with finger feathers, the hand lags the arm; tails per species (fan, fork, upturned); legs only while standing or landing; gulls have dark wing tips. Phones use the old single-piece wing and a shorter draw distance.
+- **Home page, phones**: the character video is shown fitted to the screen (top area) on the portrait layout with the studio wall extended and soft-faded, instead of a cover crop that blew him up. Canvas ignores address-bar height jitter; dpr capped at 1.5 under 768 px.
+- **Website mobile polish** (globals.css): no tap flash, no double-tap delay, lighter glass blur on touch devices, no film grain, animations off on narrow screens; the heavy blurred orbs on /work are desktop only.
+- **SHOBOT** is smaller on phones (0.64 / 0.58) and has 8 new routines: flex, robot dance, backflip, sneeze, salute, dizzy (after a spin), football kick, shimmy, each with its own quips. Clicking him now does a hello or a random routine; three fast clicks = spin then dizzy.

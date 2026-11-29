@@ -133,6 +133,10 @@ export class TrailMap {
     }
   }
 
+  /** send changes to the GPU only every n-th frame (1 = every frame) */
+  uploadEvery = 1;
+  private tick = 0;
+
   /** prints dry out and the ground slowly recovers; sends whatever changed to the GPU */
   update(dt: number) {
     const N = TrailMap.N;
@@ -154,6 +158,8 @@ export class TrailMap {
       if (touched) this.mark(row);
     }
     if (!this.full && this.hi < 0) return;
+    // phones: the map is 2 MB, so send the changes every few frames instead of every frame (the prints are slow-moving, nobody can tell)
+    if (this.uploadEvery > 1 && !this.full && ++this.tick % this.uploadEvery !== 0) return;
     const gl = this.gl;
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.tex);

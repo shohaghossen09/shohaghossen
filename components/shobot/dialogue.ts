@@ -79,4 +79,14 @@ export const BYE_LINE = "Bye for now! Call me back anytime.";
 
 export const BACK_LINE = "I'm back! Miss me?";
 
+export const DIZZY_LINES = ["Whoa... the room is spinning!", "Note to self: spinning has side effects.", "Everything is wobbly... beep?"];
+export const FLEX_LINES = ["Look at these circuits! Pure power.", "Gym day, every day. Beep!", "Strongest robot in the whole browser."];
+export const ROBOT_LINES = ["Initiating robot dance!", "Beep boop, activating groove module.", "Doing the robot. On brand!"];
+export const FLIP_LINES = ["Ta-da! Ten out of ten!", "Backflip: unlocked!", "Did you see that?! Nailed it."];
+export const SNEEZE_LINES = ["Ah-choo! Excuse me, dusty pixels.", "Sorry! A rogue bug tickled my sensor.", "Bless me! Oops, I mean... bless you."];
+export const SALUTE_LINES = ["Reporting for duty, captain!", "SHOBOT, ready for orders!", "Yes sir! Scrolling standby."];
+export const KICK_LINES = ["Goal time!", "Watch this shot!", "Penalty kick! He shoots..."];
+export const SHIMMY_LINES = ["Shake shake shake!", "My hips don't lie. They're servos.", "Dance break! Join me."];
+export const TAP_LINES = ["Boop! You found my nose.", "Hey, personal space! ...kidding, hi!", "Tap tap! Is this a knock-knock joke?", "Careful, I'm ticklish in the antennas!", "Psst... you can scroll, I'll follow!"];
+
 export const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];

@@ -19,7 +19,7 @@ export interface MaskSpec {
   /** paved plazas (no grass) */
   plazas?: { x: number; z: number; r: number }[];
   /** rivers: a centre line and a width (no grass in the water) */
-  rivers?: { pts: V2[]; w: number }[];
+  rivers?: { pts: V2[]; w: number; ws?: number[] }[];
 }
 
 export interface IslandMask {
@@ -101,6 +101,19 @@ export function paintMask(spec: MaskSpec): IslandMask {
   disc(0, 0, 7);
   for (const q of spec.plazas ?? []) disc(q.x, q.z, q.r);
   for (const rv of spec.rivers ?? []) {
+    if (rv.ws) {
+      // a width for every point: the river widens towards the sea
+      g.lineCap = "round";
+      g.lineJoin = "round";
+      for (let i = 0; i < rv.pts.length - 1; i++) {
+        g.lineWidth = Math.max(rv.ws[i], rv.ws[i + 1]);
+        g.beginPath();
+        g.moveTo(rv.pts[i][0], rv.pts[i][1]);
+        g.lineTo(rv.pts[i + 1][0], rv.pts[i + 1][1]);
+        g.stroke();
+      }
+      continue;
+    }
     g.lineWidth = rv.w;
     g.beginPath();
     rv.pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));

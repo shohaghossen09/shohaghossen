@@ -24,6 +24,8 @@ export interface Material {
   surf?: number;
   /** realistic mode only: this ground remembers tyre tracks (1 = grass / soil / sand, 2 = road: skid marks and wet prints only) */
   trail?: number;
+  /** realistic mode only: thin / flat geometry that must be drawn from both sides (no backface culling) */
+  twoSided?: boolean;
 }
 
 export interface GpuMesh {
@@ -146,8 +148,12 @@ void main() {
   a += (tap(uv + vec2(t, t)) + tap(uv - vec2(t, t)) + tap(uv + vec2(t, -t)) + tap(uv - vec2(t, -t))) * 0.1;
   // wide penumbra
   float w = t * 3.4 * uSoft;
+#ifdef LITE
+  float b = (tap(uv + vec2(w, w) * 0.7) + tap(uv - vec2(w, w) * 0.7) + tap(uv + vec2(w, -w) * 0.7) + tap(uv - vec2(w, -w) * 0.7)) * 0.25;
+#else
   float b = (tap(uv + vec2(w, 0.0)) + tap(uv - vec2(w, 0.0)) + tap(uv + vec2(0.0, w)) + tap(uv - vec2(0.0, w))
           + tap(uv + vec2(w, w) * 0.7) + tap(uv - vec2(w, w) * 0.7) + tap(uv + vec2(w, -w) * 0.7) + tap(uv - vec2(w, -w) * 0.7)) * 0.125;
+#endif
   float sh = mix(a, b, 0.55);
   // contact darkening right under the feet
   vec2 d = vec2(vG.x / uAoR.x, vG.y / uAoR.y);
@@ -346,6 +352,16 @@ export class Renderer {
   private camStamp = 1;
   private mainStamp = 0;
   private cull = true;
+  private cullMode = 0;
+  /** realistic pass: skip back faces of solid meshes (set false to compare / debug) */
+  cullReal = true;
+  /** other passes (grass, water) switch culling off themselves: keep the bookkeeping in step */
+  setCull(on: boolean) {
+    if (on === this.cull) return;
+    if (on) this.gl.enable(this.gl.CULL_FACE);
+    else this.gl.disable(this.gl.CULL_FACE);
+    this.cull = on;
+  }
   private front = 0;
   private shadowPass: { prog: WebGLProgram; u: Uniforms } | null = null;
   private ground: { prog: WebGLProgram; u: Uniforms } | null = null;
@@ -353,6 +369,11 @@ export class Renderer {
   private shadowTex: WebGLTexture | null = null;
   private quad: WebGLBuffer | null = null;
   private shadowRes = 128;
+  /** shadow-map resolution in texels (read by the world to snap the shadow centre) */
+  get shadowTexels() {
+    return this.shadowRes;
+  }
+  private lite = false;
   private dot: WebGLBuffer;
   private meshes: GpuMesh[] = [];
   private mv: Mat4 = new Float32Array(16);
@@ -367,9 +388,10 @@ export class Renderer {
 
   constructor(
     readonly canvas: HTMLCanvasElement,
-    opts: { shadowRes?: number; shadowHalf?: number; antialias?: boolean; powerPreference?: WebGLPowerPreference } = {},
+    opts: { shadowRes?: number; shadowHalf?: number; antialias?: boolean; powerPreference?: WebGLPowerPreference; lite?: boolean } = {},
   ) {
     if (opts.shadowRes) this.shadowRes = opts.shadowRes;
+    this.lite = !!opts.lite;
     if (opts.shadowHalf) this.shadowHalf = opts.shadowHalf;
     const gl =
       (canvas.getContext("webgl", {
@@ -514,7 +536,7 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-h, 0, -h, h, 0, -h, -h, 0, h, h, 0, h]), gl.STATIC_DRAW);
     this.shadowPass = link(gl, SHADOW_VS, SHADOW_FS, ["uM", "uDir", "uHalf", "uC"]);
-    this.ground = link(gl, GROUND_VS, GROUND_FS, ["uMV", "uP", "uHalf", "uTex", "uTexel", "uCol", "uAlpha", "uAo", "uAoR", "uC", "uSoft"]);
+    this.ground = link(gl, GROUND_VS, (this.lite ? "#define LITE\n" : "") + GROUND_FS, ["uMV", "uP", "uHalf", "uTex", "uTexel", "uCol", "uAlpha", "uAo", "uAoR", "uC", "uSoft"]);
     this.shadowTex = tex;
     this.shadowFbo = fbo;
     this.quad = quad;
@@ -859,6 +881,7 @@ export class Renderer {
       gl.enable(gl.CULL_FACE);
       this.cull = true;
       gl.cullFace(gl.FRONT);
+      this.cullMode = gl.FRONT;
       gl.drawElements(gl.TRIANGLES, mesh.count, mesh.type, 0);
     }
 
@@ -894,9 +917,17 @@ export class Renderer {
       gl.uniform3fv(rm.u.uEmit, mat.emissive);
       gl.uniform1f(rm.u.uSpec, mat.spec);
       gl.uniform1f(rm.u.uShine, mat.shine);
-      if (this.cull) {
-        gl.disable(gl.CULL_FACE);
-        this.cull = false;
+      // backface culling: closed solids (rocks, trunks, walls, planks, the buggy) never show their inner side, so the GPU can skip half
+      // of their triangles; thin double-sided things (leaf cards, flat ribbons) opt out with `twoSided` / sway / flutter
+      const wantCull = this.cullReal && !mat.twoSided && !mat.flut && !mat.sway;
+      if (wantCull !== this.cull) {
+        if (wantCull) gl.enable(gl.CULL_FACE);
+        else gl.disable(gl.CULL_FACE);
+        this.cull = wantCull;
+      }
+      if (wantCull && this.cullMode !== gl.BACK) {
+        gl.cullFace(gl.BACK);
+        this.cullMode = gl.BACK;
       }
       gl.drawElements(gl.TRIANGLES, mesh.count, mesh.type, 0);
       return;

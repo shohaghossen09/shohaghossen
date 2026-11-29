@@ -7,7 +7,9 @@ import { ARM_DOWN as A, C, set3, type Pose } from "./pose";
 
 export type Action =
   | "idle" | "look" | "think" | "walk" | "run" | "talk" | "wave" | "cheer" | "jump" | "spin"
-  | "dance" | "sit" | "sleep" | "wake" | "startle" | "bye";
+  | "dance" | "sit" | "sleep" | "wake" | "startle" | "bye"
+  // the silly ones
+  | "flex" | "robot" | "backflip" | "sneeze" | "salute" | "dizzy" | "kick" | "shimmy";
 
 export interface ClipCtx {
   /** seconds since this action started */
@@ -44,6 +46,14 @@ export const CLIP_META: Record<Action, { yaw: number; gaze: number }> = {
   wake: { yaw: 0, gaze: 0 },
   startle: { yaw: 0, gaze: 0 },
   bye: { yaw: 0, gaze: 0.5 },
+  flex: { yaw: 0, gaze: 0 },
+  robot: { yaw: 0, gaze: 0 },
+  backflip: { yaw: 0, gaze: 0 },
+  sneeze: { yaw: 0, gaze: 0 },
+  salute: { yaw: 0, gaze: 0 },
+  dizzy: { yaw: 0, gaze: 0 },
+  kick: { yaw: 0.9, gaze: 0 },
+  shimmy: { yaw: 0, gaze: 0 },
 };
 
 const TAU = Math.PI * 2;
@@ -383,6 +393,212 @@ export function composePose(p: Pose, action: Action, k: ClipCtx) {
       p[C.rootScale + 1] += 0.06 * s;
       p[C.antR + 2] += 0.3 * s;
       p[C.antL + 2] -= 0.3 * s;
+      break;
+    }
+
+    case "flex": {
+      // arms out and up, little puff of chest, a smug grin and a wobbling glow: "look how strong I am"
+      const up = smooth(t / 0.3);
+      const pump = 0.5 + 0.5 * sin(t * 7);
+      p[C.armL + 2] = lerp(-A, 0.15, up);
+      p[C.armR + 2] = lerp(A, -0.15, up);
+      p[C.armL] = -0.5 * up;
+      p[C.armR] = -0.5 * up;
+      p[C.handL + 2] = 0.9 * up + 0.25 * pump * up;
+      p[C.handR + 2] = -0.9 * up - 0.25 * pump * up;
+      p[C.rootScale] += 0.07 * up * pump;
+      p[C.rootScale + 1] += 0.03 * up * pump;
+      p[C.rootY] += 0.12 * up * pump;
+      p[C.legL + 2] = 0.12 * up;
+      p[C.legR + 2] = -0.12 * up;
+      p[C.head] += -0.1 * up;
+      p[C.head + 2] += 0.14 * sin(t * 3.5) * up;
+      p[C.eyeLS + 1] -= 0.35 * up;
+      p[C.eyeRS + 1] -= 0.35 * up;
+      p[C.eyeLT + 1] += 0.1 * up;
+      p[C.eyeRT + 1] += 0.1 * up;
+      p[C.mouthS] = 0.2 * up;
+      p[C.mouthS + 1] = 0.35 * up;
+      p[C.cheekS] += 0.2;
+      p[C.cheekS + 1] += 0.2;
+      p[C.antR + 2] += 0.35 * up;
+      p[C.antL + 2] -= 0.35 * up;
+      p[C.glow] = 0.7 + 0.3 * sin(t * 9);
+      break;
+    }
+
+    case "robot": {
+      // the "robot dance": stiff snapped poses on a four-beat count, head clicking side to side
+      const beat = t * 3.2;
+      const step = Math.floor(beat);
+      const e = smooth(((beat % 1) / 0.14));
+      const A1 = [[-0.2, 1.2], [-1.45, 0.4], [-0.5, -0.9], [-1.3, 1.45]]; // [left, right] arm raise per step (right arm gets the mirrored sign)
+      const cur = A1[step % 4], prev = A1[(step + 3) % 4];
+      const l = lerp(prev[0], cur[0], e), r = lerp(prev[1], cur[1], e);
+      p[C.armL + 2] = -A - l * 0.5;
+      p[C.armR + 2] = A - r * 0.5;
+      p[C.armL] = -0.35 + 0.3 * l;
+      p[C.armR] = -0.35 + 0.3 * r;
+      p[C.handL + 2] = 0.6 * (step % 2 ? 1 : -1);
+      p[C.handR + 2] = -0.6 * (step % 2 ? 1 : -1);
+      const sgn = step % 2 ? 1 : -1;
+      const hs = lerp(-sgn, sgn, e);
+      p[C.head + 1] = 0.55 * hs;
+      p[C.head + 2] += 0.08 * hs;
+      p[C.torsoR + 1] = 0.3 * hs * -1;
+      p[C.rootY] += step % 2 ? 0.05 : 0;
+      p[C.legL] = (step % 2 ? 1 : 0) * -0.25;
+      p[C.legR] = (step % 2 ? 0 : 1) * -0.25;
+      p[C.eyeLS + 1] -= 0.1;
+      p[C.eyeRS + 1] -= 0.1;
+      p[C.mouthS + 1] = -0.45;
+      p[C.antR + 2] += (step % 2 ? 1 : -1) * 0.3;
+      p[C.antL + 2] -= (step % 2 ? 1 : -1) * 0.3;
+      p[C.glow] = step % 2 ? 1 : 0.35;
+      break;
+    }
+
+    case "backflip": {
+      // crouch, spring up and round in a full back-somersault, land with a squash
+      const dur = 1.25;
+      const tt = clamp(t, 0, dur);
+      let y = 0, squash = 0, rot = 0;
+      if (tt < 0.22) squash = smooth(tt / 0.22);
+      else if (tt < 1.0) {
+        const u = (tt - 0.22) / 0.78;
+        y = 4.2 * 4 * u * (1 - u);
+        rot = smooth(u);
+        squash = -0.2 * (1 - Math.abs(2 * u - 1));
+      } else squash = smooth(1 - (tt - 1.0) / 0.25) * 0.9;
+      p[C.rootY] += y - squash * 0.35;
+      p[C.rootPitch] += TAU * rot;
+      p[C.rootScale + 1] += -squash * 0.22;
+      p[C.rootScale] += squash * 0.12;
+      p[C.rootScale + 2] += squash * 0.12;
+      const tuck = Math.sin(Math.PI * clamp(rot, 0, 1));
+      p[C.legL] = -0.5 * squash - 1.1 * tuck;
+      p[C.legR] = -0.5 * squash - 1.1 * tuck;
+      p[C.armL + 2] = lerp(-A, 0.4, Math.max(tuck, squash > 0 ? 0 : 0));
+      p[C.armR + 2] = lerp(A, -0.4, tuck);
+      p[C.armL] = 0.6 * squash - 1.2 * tuck;
+      p[C.armR] = 0.6 * squash - 1.2 * tuck;
+      p[C.mouthS + 1] = 0.8 * (tt > 0.22 ? 1 : 0);
+      p[C.eyeLS + 1] -= 0.15;
+      p[C.eyeRS + 1] -= 0.15;
+      p[C.antR + 2] += 0.5 * tuck;
+      p[C.antL + 2] -= 0.5 * tuck;
+      break;
+    }
+
+    case "sneeze": {
+      // ah... ah... AH-CHOO! the whole body folds forward, antennae fly, a little dizzy afterwards
+      const wind = smooth(t / 1.1);
+      const boom = clamp((t - 1.1) / 0.25, 0, 1);
+      const after = smooth((t - 1.35) / 0.5);
+      const sh = t < 1.1 ? sin(t * 22) * 0.015 * wind : 0;
+      p[C.head] += -0.45 * wind * (1 - boom) + 0.55 * boom * (1 - after);
+      p[C.torsoR] += -0.15 * wind * (1 - boom) + 0.35 * boom * (1 - after);
+      p[C.rootScale + 1] += 0.05 * wind * (1 - boom) - 0.05 * boom * (1 - after);
+      p[C.rootY] += sh * 10 + 0.5 * boom * (1 - boom) * 2;
+      p[C.eyeLS + 1] = -0.9 * (wind * (1 - boom) + boom * (1 - after));
+      p[C.eyeRS + 1] = -0.9 * (wind * (1 - boom) + boom * (1 - after));
+      p[C.mouthS + 1] = -0.2 + 1.1 * wind * (1 - boom) + 0.9 * boom * (1 - after);
+      p[C.armL + 2] = lerp(-A, -A + 0.5, boom * (1 - after));
+      p[C.armR + 2] = lerp(A, A - 0.5, boom * (1 - after));
+      p[C.antR + 2] += 0.5 * boom * (1 - after);
+      p[C.antL + 2] -= 0.5 * boom * (1 - after);
+      p[C.antR] += -0.6 * boom * (1 - after);
+      p[C.antL] += -0.6 * boom * (1 - after);
+      p[C.glow] = 1 - 0.7 * wind * (1 - boom);
+      p[C.rootRoll] += sin(t * 9) * 0.05 * after * (1 - smooth((t - 2) / 0.6));
+      break;
+    }
+
+    case "salute": {
+      const up = smooth(t / 0.25);
+      p[C.armR + 2] = lerp(A, -1.0, up);
+      p[C.armR] = -0.9 * up;
+      p[C.armR + 1] = 0.5 * up;
+      p[C.handR + 2] = -0.5 * up;
+      p[C.head] += -0.08 * up;
+      p[C.rootScale + 1] += 0.03 * up;
+      p[C.eyeLS + 1] -= 0.1 * up;
+      p[C.eyeRS + 1] -= 0.1 * up;
+      p[C.mouthS + 1] = -0.2 + 0.2 * up;
+      p[C.antR + 2] += 0.2 * up;
+      p[C.antL + 2] -= 0.2 * up;
+      p[C.legL + 2] = 0.05 * up;
+      p[C.legR + 2] = -0.05 * up;
+      break;
+    }
+
+    case "dizzy": {
+      // wobbly after too much spinning: swaying body, eyes rolling, tongue-out mouth
+      const fade = 1 - smooth((t - 2.2) / 0.8);
+      const w = sin(t * 5.5);
+      p[C.rootRoll] += w * 0.16 * fade;
+      p[C.rootYaw] = sin(t * 2.7) * 0.5 * fade;
+      p[C.torsoR + 2] += w * 0.1 * fade;
+      p[C.legL] = Math.max(0, w) * -0.25 * fade;
+      p[C.legR] = Math.max(0, -w) * -0.25 * fade;
+      p[C.head + 2] += -w * 0.28 * fade;
+      p[C.head] += 0.08 * fade;
+      p[C.eyeLT] = cos(t * 9) * 0.4 * fade;
+      p[C.eyeRT] = cos(t * 9) * 0.4 * fade;
+      p[C.eyeLT + 1] = sin(t * 9) * 0.4 * fade;
+      p[C.eyeRT + 1] = sin(t * 9) * 0.4 * fade;
+      p[C.eyeLS + 1] += 0.1 * fade;
+      p[C.eyeRS + 1] += 0.1 * fade;
+      p[C.armL + 2] = lerp(-A, -0.6 + w * 0.3, fade);
+      p[C.armR + 2] = lerp(A, 0.6 + w * 0.3, fade);
+      p[C.mouthS] = 0.25 * fade;
+      p[C.mouthS + 1] = 0.3 * fade - 0.2;
+      p[C.antR + 2] += sin(t * 7) * 0.4 * fade;
+      p[C.antL + 2] -= sin(t * 7 + 2) * 0.4 * fade;
+      p[C.glow] = 0.5 + 0.5 * sin(t * 14) * fade;
+      break;
+    }
+
+    case "kick": {
+      // a football kick: swing the leg back, then whip it through
+      const a = smooth(t / 0.35);
+      const b = clamp((t - 0.35) / 0.18, 0, 1);
+      const rec = smooth((t - 0.8) / 0.4);
+      const swing = (0.8 * a - 2.3 * smooth(b)) * (1 - rec);
+      p[C.legR] = swing;
+      p[C.footR] = -0.7 * smooth(b) * (1 - rec);
+      p[C.legL] = 0.12 * a * (1 - rec);
+      p[C.rootPitch] += -0.18 * smooth(b) * (1 - rec);
+      p[C.rootRoll] += 0.07 * smooth(b) * (1 - rec);
+      p[C.torsoR + 1] += 0.35 * smooth(b) * (1 - rec);
+      p[C.armL + 2] = lerp(-A, -1.0, a * (1 - rec));
+      p[C.armR + 2] = lerp(A, 1.0, a * (1 - rec));
+      p[C.rootY] += 0.25 * smooth(b) * (1 - smooth((t - 0.6) / 0.3));
+      p[C.mouthS + 1] = 0.5 * smooth(b) * (1 - rec);
+      p[C.eyeLS + 1] -= 0.15 * smooth(b);
+      p[C.eyeRS + 1] -= 0.15 * smooth(b);
+      break;
+    }
+
+    case "shimmy": {
+      // hips and shoulders in opposite directions: a goofy wiggle with arms out
+      const ph = t * TAU * 1.9;
+      p[C.rootRoll] = sin(ph) * 0.14;
+      p[C.torsoR + 2] = -sin(ph) * 0.2;
+      p[C.rootYaw] = sin(ph * 0.5) * 0.25;
+      p[C.rootY] += 0.12 * Math.abs(sin(ph));
+      p[C.armL + 2] = lerp(-A, -0.2, 0.6) + sin(ph) * 0.2;
+      p[C.armR + 2] = lerp(A, 0.2, 0.6) + sin(ph) * 0.2;
+      p[C.handL + 2] = sin(ph * 2) * 0.5;
+      p[C.handR + 2] = -sin(ph * 2) * 0.5;
+      p[C.head + 2] = -sin(ph) * 0.2;
+      p[C.antR + 2] += sin(ph * 2) * 0.3;
+      p[C.antL + 2] -= sin(ph * 2 + 1) * 0.3;
+      p[C.eyeLS + 1] -= 0.25;
+      p[C.eyeRS + 1] -= 0.25;
+      p[C.mouthS + 1] = 0.6;
+      p[C.cheekS] += 0.15;
+      p[C.cheekS + 1] += 0.15;
       break;
     }
 

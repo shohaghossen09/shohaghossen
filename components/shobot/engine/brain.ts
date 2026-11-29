@@ -5,7 +5,7 @@
 import type { Seg } from "./platforms";
 import {
   BACK_LINE, BYE_LINE, CHAPTER_LINES, CLICK_LINES, EXPLORE_LINES, FAST_SCROLL_LINES, FOOTER_LINES, HELLO_LINES, INTRO_FOLLOWUP,
-  INTRO_LINES, NAP_LINE, ROUTE_LINES, TICKLE_LINES, TIPS, WAKE_LINES, pick,
+  INTRO_LINES, NAP_LINE, DIZZY_LINES, TAP_LINES, FLEX_LINES, ROBOT_LINES, FLIP_LINES, SNEEZE_LINES, SALUTE_LINES, KICK_LINES, SHIMMY_LINES, ROUTE_LINES, TICKLE_LINES, TIPS, WAKE_LINES, pick,
 } from "../dialogue";
 import { CLIP_META, composePose, type Action, type ClipCtx } from "./behaviors";
 import { clamp, damp, smooth } from "./math";
@@ -58,7 +58,7 @@ const STATIONS: Record<string, number> = {
   hero: 0.08, about: 0.92, services: 0.08, work: 0.92, process: 0.08, value: 0.92, contact: 0.08,
 };
 
-const FAST_ACTIONS: Action[] = ["run", "jump", "spin", "dance", "cheer"];
+const FAST_ACTIONS: Action[] = ["run", "jump", "spin", "dance", "cheer", "backflip", "robot", "flex", "shimmy", "kick", "dizzy", "sneeze"];
 
 export class Brain {
   // outputs --------------------------------------------------------------------------------------------------
@@ -152,11 +152,23 @@ export class Brain {
       this.interrupt();
       this.push([
         { k: "act", a: "spin", dur: 1.0, fx: "heart" },
-        { k: "say", text: pick(TICKLE_LINES), a: "cheer", dur: 2.6 },
+        { k: "say", text: pick(TICKLE_LINES), a: "cheer", dur: 2.2 },
+        { k: "act", a: "dizzy", dur: 2.6 },
       ]);
       return "tickle";
     }
     return "normal";
+  }
+
+  /** a poke from the visitor: answer with one of the silly routines (the host decides how often) */
+  funny() {
+    if (this.sleeping) return;
+    this.attending = false;
+    this.interrupt();
+    const t: Task[] = [];
+    if (Math.random() < 0.4) t.push({ k: "say", text: pick(TAP_LINES), dur: 2.4, a: "talk" });
+    this.silly(t);
+    this.push(t);
   }
 
   setAttending(on: boolean) {
@@ -554,20 +566,50 @@ export class Brain {
       tasks.push({ k: "goto", x, run: Math.random() < 0.18 });
     } else if (r < 0.68) {
       tasks.push({ k: "act", a: "wave", dur: 1.6 });
-    } else if (r < 0.74) {
+    } else if (r < 0.72) {
       tasks.push({ k: "act", a: "jump", dur: 1.0, fx: "spark" });
-    } else if (r < 0.8) {
+    } else if (r < 0.75) {
       tasks.push({ k: "act", a: "dance", dur: 4.6, fx: "note" });
-    } else if (r < 0.84) {
-      tasks.push({ k: "act", a: "spin", dur: 1.0 });
-    } else if (r < 0.91) {
+    } else if (r < 0.78) {
+      tasks.push({ k: "act", a: "spin", dur: 1.0 }, { k: "act", a: "dizzy", dur: 3.0 }, { k: "say", text: pick(DIZZY_LINES), dur: 2.6 });
+    } else if (r < 0.81) {
       tasks.push({ k: "act", a: "sit", dur: 5 + Math.random() * 3 });
-    } else if (r < 0.95) {
+    } else if (r < 0.83) {
       tasks.push({ k: "act", a: "think", dur: 3 });
-    } else {
+    } else if (r < 0.85) {
       tasks.push({ k: "act", a: "look", dur: 3.4 });
+    } else {
+      // the silly repertoire: each one a little scene with a line
+      this.silly(tasks);
     }
     this.push(tasks);
+  }
+
+  /** one of the funny little routines (flex, robot dance, backflip, sneeze, salute, kick, shimmy) with a quip */
+  private silly(tasks: Task[]) {
+    const r = (Math.random() * 7) | 0;
+    switch (r) {
+      case 0:
+        tasks.push({ k: "act", a: "flex", dur: 2.6, fx: "spark" }, { k: "say", text: pick(FLEX_LINES), dur: 2.8, a: "talk" });
+        break;
+      case 1:
+        tasks.push({ k: "say", text: pick(ROBOT_LINES), dur: 1.8, a: "talk" }, { k: "act", a: "robot", dur: 5.2, fx: "note" });
+        break;
+      case 2:
+        tasks.push({ k: "act", a: "backflip", dur: 1.25, fx: "spark" }, { k: "act", a: "cheer", dur: 1.3 }, { k: "say", text: pick(FLIP_LINES), dur: 2.6 });
+        break;
+      case 3:
+        tasks.push({ k: "act", a: "sneeze", dur: 2.7, fx: "spark" }, { k: "say", text: pick(SNEEZE_LINES), dur: 2.6 });
+        break;
+      case 4:
+        tasks.push({ k: "act", a: "salute", dur: 2.0 }, { k: "say", text: pick(SALUTE_LINES), dur: 2.6, a: "salute" });
+        break;
+      case 5:
+        tasks.push({ k: "say", text: pick(KICK_LINES), dur: 1.8, a: "talk" }, { k: "act", a: "kick", dur: 1.5, fx: "spark" });
+        break;
+      default:
+        tasks.push({ k: "act", a: "shimmy", dur: 4.2, fx: "note" }, { k: "say", text: pick(SHIMMY_LINES), dur: 2.6 });
+    }
   }
 
   /** the page surface he is currently standing on, if any */

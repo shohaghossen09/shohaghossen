@@ -148,7 +148,9 @@ export function ShobotHost() {
       return;
     }
     if (inst.brain.click() === "tickle") return;
-    inst.brain.command("hello");
+    // half the time a friendly hello, otherwise one of the silly routines (backflip, robot dance, sneeze...)
+    if (Math.random() < 0.5) inst.brain.command("hello");
+    else inst.brain.funny();
   };
 
   const show = () => {

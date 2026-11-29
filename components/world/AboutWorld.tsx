@@ -4,7 +4,7 @@ import { buildBoards } from "./boardContent";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Mail } from "lucide-react";
-import { ArrowUp, Close, MapPin, Moon, Phone, RotateCcw, Star, Sun, Volume, VolumeX } from "./icons";
+import { ArrowUp, Close, MapPin, Moon, Phone, RotateCcw, Sun, Volume, VolumeX } from "./icons";
 import { MapView } from "./MapView";
 import { Navbar } from "@/components/Navbar";
 import { ContactModal } from "@/components/modals/ContactModal";
@@ -187,7 +187,6 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
   const vigRef = useRef<HTMLDivElement>(null);
   const clockRef = useRef<HTMLDivElement>(null);
   const clockTxtRef = useRef<HTMLSpanElement>(null);
-  const starsRef = useRef<HTMLSpanElement>(null);
   const toastRef = useRef<HTMLDivElement>(null);
   const toastSeqRef = useRef(0);
 
@@ -293,10 +292,6 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
             // the world runs its own day / night clock; the HUD just follows it
             if (vigRef.current) vigRef.current.style.setProperty("--n", info.night.toFixed(3));
             if (rootRef.current) rootRef.current.dataset.dark = info.night > 0.5 ? "1" : "0";
-            if (starsRef.current) {
-              const txt = `${info.stars}/${info.starsTotal}`;
-              if (starsRef.current.textContent !== txt) starsRef.current.textContent = txt;
-            }
             if (toastRef.current && info.toastSeq !== toastSeqRef.current) {
               toastSeqRef.current = info.toastSeq;
               const el = toastRef.current;
@@ -454,9 +449,6 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
         <button type="button" onClick={() => applyMuted(!muted)} title={muted ? "Turn sound on (N)" : "Mute (N)"} aria-pressed={muted}>
           {muted ? <VolumeX size={14} /> : <Volume size={14} />} {muted ? "SOUND OFF" : "SOUND ON"}
         </button>
-        <div className="aw-stars" role="status" aria-label="Golden stars collected" title="Golden stars to collect: on the roads, up the ramps, in the meadow and in the ponds">
-          <Star size={14} /> <span ref={starsRef}>0/0</span>
-        </div>
         <div ref={clockRef} className="aw-clock" data-phase="morning" role="status" aria-label="Time of day">
           <span className="aw-clock-sun"><Sun size={14} /></span>
           <span className="aw-clock-moon"><Moon size={14} /></span>
@@ -689,5 +681,12 @@ const CSS = `
   .aw-map-legend{display:none}
 }
 @media (hover:none){.aw-mini:hover{transform:none}.aw-pip:hover{transform:none}}
+/* phones: a blur filter over a canvas that redraws 60 times a second is re-computed every frame, which is what makes the game stutter. Plain, slightly denser glass looks the same and costs nothing */
+@media (pointer:coarse),(max-width:820px){
+.aw-progress,.aw-actions button,.aw-clock,.aw-stars,.aw-keys,.aw-panel,.aw-map,.nv-shell,.nv-brand,.nv-cta,.shobot-bubble,.shobot-menu,.shobot-call{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.aw-progress,.aw-actions button,.aw-clock,.aw-stars{background:rgba(255,255,255,.94)}
+.aw-map{background:rgba(40,30,20,.72)}
+.nv-shell::before{animation:none}
+}
 @media (prefers-reduced-motion:reduce){.aw-panel{transition:opacity .2s}.aw-spin{animation-duration:2s}}
 `;

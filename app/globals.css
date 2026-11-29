@@ -175,3 +175,31 @@ body {
   background: #2b2520;
   color: #f7f4ee;
 }
+
+/* ---- phones and tablets ----------------------------------------------------------------------------------------
+   no grey flash on tap, no double-tap zoom delay on controls, text that keeps its size when the phone turns, and glass that
+   costs the GPU much less (a big backdrop blur over a moving canvas is the most expensive thing on a phone) */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+button, a, [role="button"], input, select, textarea {
+  touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  .glass-card, .glass-pill { backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  .glass-dark { backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  .film-grain { display: none; }
+  .glass-card-hover:hover { transform: none; }
+}
+@media (max-width: 480px) {
+  .animate-float-slow, .animate-pulse-glow { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow, .animate-spin-slow, .animate-pulse-glow { animation: none; }
+}
+/* the iOS home-indicator / notch: keep fixed bottom bars clear of it */
+@supports (padding: max(0px)) {
+  body { padding-bottom: env(safe-area-inset-bottom); }
+}

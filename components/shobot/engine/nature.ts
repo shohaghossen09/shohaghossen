@@ -117,6 +117,16 @@ uniform float uFog;
 uniform float uExp;
 uniform float uTime;
 ${NOISE}
+/** the sky without clouds, stars or moon disc: used for the faint reflections on matte surfaces, where nobody can tell the difference */
+vec3 skyCheap(vec3 d) {
+  float h = clamp(d.y, 0.0, 1.0);
+  vec3 c = mix(uSkyHor, uSkyUp, sqrt(h));
+  float s = max(dot(d, uSunW), 0.0);
+  c += uSunCol * (0.16 * pow(s, 6.0) + 0.22 * pow(s, 36.0)) * (1.0 - uNight);
+  float mm = max(dot(d, uMoonW), 0.0);
+  c += vec3(0.5, 0.62, 0.95) * pow(mm, 14.0) * 0.1 * uNight;
+  return c;
+}
 vec3 skyCol(vec3 d) {
   float h = clamp(d.y, 0.0, 1.0);
   vec3 c = mix(uSkyHor, uSkyUp, pow(h, 0.5));
@@ -271,15 +281,24 @@ void main() {
     if (hc < 0.27 + 0.3 * fr * fr * fr) discard;
     // foliage: break the smooth canopy surface into leaf clusters (noise stuck to the tree, so it does not swim while it sways)
     vec3 q = vWP * 2.6;
-    vec3 g = vec3(vnoise(q.xz + q.y * 1.7), vnoise(q.zy * 1.3 + q.x), vnoise(q.yx * 1.9 + q.z)) - 0.5;
     vec3 q2 = vWP * 7.5;
+#ifdef LITE
+    vec3 g = vec3(vnoise(q.xz + q.y * 1.7), vnoise(q.zy * 1.3 + q.x), 0.5) - 0.5;
+    N = normalize(N + g * 0.9);
+#else
+    vec3 g = vec3(vnoise(q.xz + q.y * 1.7), vnoise(q.zy * 1.3 + q.x), vnoise(q.yx * 1.9 + q.z)) - 0.5;
     g += (vec3(vnoise(q2.xz + q2.y * 1.3), vnoise(q2.zy + q2.x * 1.1), vnoise(q2.yx + q2.z * 0.9)) - 0.5) * 0.7;
     N = normalize(N + g * 0.9);
+#endif
     leafT = 0.5 + 0.9 * vnoise(q2.xz * 1.7 + q2.y * 2.3);
   }
   // surface variation in world space: big soft patches and fine grain, so flat colours do not look like plastic
   float n1 = vnoise(wp.xz * 0.27 + wp.y * 0.2);
+#ifdef LITE
+  float n2 = 0.5;
+#else
   float n2 = vnoise(wp.xz * 2.6 + wp.y * 1.9);
+#endif
   vec3 alb = pow(uBase, vec3(2.2)) * (0.84 + 0.30 * (n1 * 0.6 + n2 * 0.4));
   if (vLeaf > 0.5) {
     alb = mix(alb * vec3(0.8, 0.85, 0.7) * leafT, alb * vec3(1.25, 1.2, 0.75), smoothstep(0.75, 1.15, leafT) * 0.5);
@@ -288,6 +307,14 @@ void main() {
     alb *= mix(0.55, 1.05, smoothstep(-0.5, 0.8, Ng.y));
   }
   if (uSurf > 0.5 && uSurf < 1.5) {
+#ifdef LITE
+    float strata = vnoise(vec2(wp.y * 8.0 + wp.x * 0.9, 0.5));
+    float mossN = vnoise(wp.xz * 4.6 + wp.y * 3.2);
+    float moss = smoothstep(0.5, 0.88, Ng.y) * smoothstep(0.3, 0.68, mossN);
+    alb *= (0.68 + 0.55 * strata);
+    alb = mix(alb, vec3(0.07, 0.16, 0.035) * (0.55 + mossN), moss * 0.8);
+    alb *= mix(0.55, 1.0, smoothstep(0.0, 0.5, wp.y));
+#else
     // rock: bedding planes, mineral grain and flecks, cracks, moss on the sky-facing faces and damp, dark feet
     float strata = vnoise(vec2(wp.y * 8.0 + vnoise(wp.xz * 1.6) * 2.4, 0.5));
     float grain = vnoise(wp.xz * 17.0 + wp.y * 15.0);
@@ -301,23 +328,35 @@ void main() {
     alb = mix(alb, vec3(0.07, 0.16, 0.035) * (0.55 + mossN), moss * 0.8);
     alb *= mix(0.55, 1.0, smoothstep(0.0, 0.5, wp.y));
     N = normalize(N + (vec3(vnoise(wp.yz * 12.0), vnoise(wp.zx * 12.0), vnoise(wp.xy * 12.0)) - 0.5) * 1.1);
+#endif
   }
   if (uSurf > 1.5) {
     // bark: long vertical ridges and fissures, darker in the grooves, lighter on the ridge tops
     vec3 bp = length(vWP) > 0.0 ? vWP : wp;
     float rid = vnoise(vec2((bp.x + bp.z * 0.7) * 7.5, bp.y * 0.8));
+#ifdef LITE
+    float rid2 = 0.6;
+#else
     float rid2 = vnoise(vec2((bp.x * 0.8 - bp.z) * 17.0, bp.y * 1.5 + 3.0));
+#endif
     alb *= (0.42 + 1.0 * rid) * (0.7 + 0.55 * rid2);
-    alb = mix(alb, vec3(0.1, 0.17, 0.05) * (0.6 + rid2), smoothstep(0.7, 0.2, bp.y) * smoothstep(0.55, 0.8, vnoise(bp.xz * 6.0 + bp.y * 2.0)) * 0.55);
+    alb = mix(alb, vec3(0.1, 0.17, 0.05) * (0.6 + rid2), smoothstep(0.7, 0.2, bp.y) * smoothstep(0.55, 0.8, rid) * 0.55);
     N = normalize(N + vec3(rid - 0.5, 0.0, rid2 - 0.5) * 1.3);
   }
   if (uTurf > 0.0) {
     // meadow floor: blade-like streaks, mown patches and a little sun-dried colour so the lawn never reads as flat paint
+#ifdef LITE
+    float st = vnoise(wp.xz * vec2(21.0, 17.0));
+    float big = vnoise(wp.xz * 0.09);
+    alb *= 0.55 + 0.9 * st;
+    alb = mix(alb, vec3(0.2, 0.19, 0.04) * (0.5 + st), smoothstep(0.55, 0.8, big) * 0.5);
+#else
     float st = vnoise(wp.xz * vec2(21.0, 17.0)) * 0.5 + vnoise(wp.xz * vec2(57.0, 49.0)) * 0.5;
     float big = fbm(wp.xz * 0.045);
     alb *= 0.55 + 0.9 * st;
     alb = mix(alb, vec3(0.2, 0.19, 0.04) * (0.5 + st), smoothstep(0.55, 0.8, big) * 0.5);
     alb *= 0.85 + 0.3 * vnoise(wp.xz * 0.6);
+#endif
   }
   // tyre prints: pressed grass, worn soil, grooves in the sand, rubber on the road, wet marks where the tyres came out of a pond
   float wetT = 0.0;
@@ -326,10 +365,14 @@ void main() {
     vec2 uvt = wp.xz * uTrkP.x;
     vec2 t0 = texture2D(uTrk, uvt).ra;
     float te = 0.0009765625;
+#ifdef LITE
+    float pl = t0.x, pr = t0.x, pu = t0.x, pd = t0.x;
+#else
     float pl = texture2D(uTrk, uvt + vec2(-te, 0.0)).r;
     float pr = texture2D(uTrk, uvt + vec2(te, 0.0)).r;
     float pu = texture2D(uTrk, uvt + vec2(0.0, -te)).r;
     float pd = texture2D(uTrk, uvt + vec2(0.0, te)).r;
+#endif
     float press = t0.x * fd;
     wetT = t0.y * fd;
     vec2 tg = vec2(pl - pr, pu - pd) * fd;
@@ -368,7 +411,9 @@ void main() {
   col += uSunCol * hi * uSpecW * (0.25 + 0.75 * fres);
   float nv = max(dot(N, V), 0.0);
   float rf = (0.03 + 0.97 * pow(1.0 - nv, 4.0)) * uSpecW * 0.55;
-  col += skyCol(reflect(-V, N)) * rf;
+  vec3 rd = reflect(-V, N);
+  if (uSpecW > 0.45) col += skyCol(rd) * rf;
+  else col += skyCheap(rd) * rf;
   col += pow(uEmit, vec3(2.2)) * 2.0;
   gl_FragColor = vec4(finish(col, length(vV)), 1.0);
 }`;
@@ -415,6 +460,14 @@ void main() {
   // painted map of the island: R = where grass may grow (roads, stations, ponds, beach are 0), G = wild-flower density
   vec4 mk = texture2D(uMask, p / (2.0 * uMaskHalf) + 0.5);
   float m = mk.r * fade;
+  // no grass here (road, plaza, pond, window edge): drop the whole blade before doing any of the expensive work
+  if (m < 0.02) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    vCol = vec3(0.0);
+    vBase = vec2(0.0);
+    vDist = 0.0;
+    return;
+  }
   float n1 = vnoise(p * 0.09);
   float hb = h11(seed * 13.1 + bi * 5.7);
   float hc = h11(seed * 3.7 + bi * 9.1 + 2.0);
@@ -437,7 +490,11 @@ void main() {
   // wind: a gust front travelling across the field + per-blade flutter
   float w0 = length(uWind) + 0.001;
   vec2 wd = uWind / w0;
+#ifdef LITE
+  float ph = dot(b, wd) * 0.16 - uTime * 1.15 + 1.1;
+#else
   float ph = dot(b, wd) * 0.16 - uTime * 1.15 + 2.2 * vnoise(b * 0.12 + uTime * 0.07);
+#endif
   float gust = 0.5 + 0.5 * sin(ph);
   float amp = (0.22 + 0.62 * gust) * (0.5 + 0.8 * w0);
   float fl = sin(uTime * 2.9 + hb * 25.0 + b.x * 0.8 + b.y * 0.6) * 0.05 + sin(uTime * 5.3 + hc * 30.0) * 0.02;
@@ -566,19 +623,23 @@ vec2 drops(vec2 p, float cell, float spd) {
 }
 void main() {
   vec2 p = vW.xz;
-  // vFoam >= 2: the stylised teal river (foam = vFoam - 2)
-  float sty = step(1.5, vFoam);
-  float fam = vFoam - 2.0 * sty;
-  float sea = smoothstep(0.35, 0.65, fam);
-  vec2 g = waveGrad(p) * mix(0.6, 1.25, sea);
-  // open water: a long swell rolling in
+  // one water for the whole island: the sea, the river and the ponds share the same colour model and the same waves
+  float fam = vFoam;
+  const float sea = 1.0;
+  vec2 g = waveGrad(p) * 1.15;
+  // a long swell rolling in, with a second one crossing it, so the surface never looks like a single sine
   vec2 sw = vec2(0.9, 0.44);
-  g += sw * cos(dot(sw, p) * 0.21 + uTime * 0.7) * 0.036 * sea;
+  g += sw * cos(dot(sw, p) * 0.21 + uTime * 0.7) * 0.036;
+  vec2 sw2 = vec2(-0.42, 0.91);
+  g += sw2 * cos(dot(sw2, p) * 0.33 + uTime * 0.85 + 1.7) * 0.026;
   float e = 0.3;
   vec2 q = p * 1.6 + vec2(uTime * 0.06, -uTime * 0.05);
   g += vec2(vnoise(q + vec2(e, 0.0)) - vnoise(q - vec2(e, 0.0)), vnoise(q + vec2(0.0, e)) - vnoise(q - vec2(0.0, e))) * 0.22;
-  // ponds and the lake: soft ambient rings
-  g += (drops(p, 2.6, 0.23) + drops(p + 17.0, 1.7, 0.31)) * (1.0 - sea);
+#ifndef LITE
+  // fine wind ripples on top
+  vec2 q2 = p * 4.3 - vec2(uTime * 0.31, -uTime * 0.23);
+  g += vec2(vnoise(q2 + vec2(0.2, 0.0)) - vnoise(q2 - vec2(0.2, 0.0)), vnoise(q2 + vec2(0.0, 0.2)) - vnoise(q2 - vec2(0.0, 0.2))) * 0.07;
+#endif
   float wakeFoam = 0.0;
   for (int i = 0; i < 16; i++) {
     vec4 r = uRip[i];
@@ -600,7 +661,11 @@ void main() {
   float F = 0.02 + 0.98 * pow(1.0 - cosv, 5.0);
   vec3 R = reflect(-V, N);
   R.y = abs(R.y);
+#ifdef LITE
+  vec3 refl = skyCheap(R);
+#else
   vec3 refl = skyCol(R);
+#endif
   vec3 H = normalize(uSunW + V);
   float nh = max(dot(N, H), 0.0);
   float d = vDepth;
@@ -615,52 +680,47 @@ void main() {
   // sunlight pooling on the bottom: a moving net of caustics in shallow water
   vec2 cq = p * 1.15;
   float c1 = 1.0 - abs(vnoise(cq + vec2(uTime * 0.17, uTime * 0.11)) * 2.0 - 1.0);
+#ifdef LITE
+  float caus = c1 * c1 * c1 * 0.9 * exp(-dd * 1.3) * (0.4 + 0.6 * sunL);
+#else
   float c2 = 1.0 - abs(vnoise(cq * 1.9 - vec2(uTime * 0.13, -uTime * 0.19)) * 2.0 - 1.0);
   float caus = pow(c1 * c2, 5.0) * 2.6 * exp(-dd * 1.3) * (0.4 + 0.6 * sunL);
+#endif
   vec3 bed = bedCol * (1.0 + caus) * trans;
   vec3 body = bed * exp(-dd * 0.35) + scatterCol * (1.0 - exp(-dd * 0.9));
   vec3 col = mix(body, refl, F);
   // sun glitter: broad shimmer plus tiny sparkles that come and go
   float glint = pow(nh, 220.0) * 3.0;
+#ifdef LITE
+  float sparkle = pow(nh, 36.0) * 0.5;
+#else
   float sparkle = smoothstep(0.62, 0.9, vnoise(p * 11.0 + vec2(uTime * 1.7, -uTime * 1.3))) * pow(nh, 36.0) * 2.4;
+#endif
   col += uSunCol * (glint + sparkle) * (0.3 + F);
   col += headlights(vW, vec3(0.0, 1.0, 0.0)) * vec3(0.05, 0.07, 0.07);
   // shore foam: a lapping band plus fine bubbles
   float edgeD = d + 0.05 * sin(uTime * 0.8 + p.x * 0.3 + p.y * 0.23);
+#ifdef LITE
+  float fn = vnoise(p * 3.0 + vec2(uTime * 0.2, 0.0));
+#else
   float fn = vnoise(p * 3.0 + vec2(uTime * 0.2, 0.0)) * 0.6 + vnoise(p * 9.0 - uTime * 0.1) * 0.4;
+#endif
   float band = smoothstep(0.42, 0.0, edgeD);
   float foam = band * smoothstep(0.3, 0.72, fn + band * 0.55);
   float lap = smoothstep(0.82, 1.0, sin(edgeD * 13.0 - uTime * 1.5) * 0.5 + 0.5) * smoothstep(0.8, 0.15, d) * 0.55;
   foam = clamp(foam + lap * fn, 0.0, 1.0) * fam;
   // whitecaps on the open sea: foam streaks along the crests of the swell
+#ifdef LITE
+  float crest = vnoise(p * 0.55 + vec2(uTime * 0.35, uTime * 0.2));
+#else
   float crest = vnoise(p * 0.55 + vec2(uTime * 0.35, uTime * 0.2)) * 0.55 + vnoise(p * 1.9 - vec2(uTime * 0.6, 0.0)) * 0.45;
+#endif
   float cap = smoothstep(0.76, 0.93, crest + 0.5 * g.x + 0.3 * g.y) * sea * smoothstep(1.6, 3.2, d);
   foam = clamp(foam + cap * 0.5, 0.0, 1.0);
   foam = clamp(foam + smoothstep(0.3, 0.85, wakeFoam * (0.55 + 0.9 * fn)) * 0.85, 0.0, 1.0);
   col = mix(col, vec3(0.9, 0.93, 0.95) * (0.45 + 0.75 * sunL) * (1.0 - 0.9 * uNight), foam * 0.88);
   float alpha = smoothstep(0.0, 0.1, d) * mix(0.55, 1.0, 1.0 - exp(-d * 1.6));
   alpha = max(alpha, foam * 0.92);
-  if (sty > 0.5) {
-    // stylised river (game look): a glowing aqua fringe at the bank, deep teal-navy in the middle, thin white wavy lines running along the flow
-    float k = smoothstep(0.05, 0.95, d);
-    vec3 deep = mix(vec3(0.04, 0.40, 0.56), vec3(0.015, 0.11, 0.30), smoothstep(0.2, 1.3, d));
-    vec3 teal = mix(vec3(0.30, 0.92, 0.86), deep, k);
-    float lit = 0.5 + 0.34 * sunL;
-    vec3 sc = teal * lit;
-    sc = mix(sc, refl * 0.9, F * 0.3);
-    sc += vec3(0.10, 0.42, 0.38) * smoothstep(0.7, 0.0, d) * (0.6 + 0.4 * sunL);
-    sc += uSunCol * (glint + sparkle) * 0.45;
-    float nb = vnoise(p * 2.2 + vec2(uTime * 0.35, -uTime * 0.2));
-    float bank = smoothstep(0.2, 0.0, d + 0.05 * sin(uTime * 1.1 + p.x * 0.9 + p.y * 0.7)) * smoothstep(0.15, 0.6, nb + 0.3);
-    // thin wavy contour lines: the distance to the bank, bent by slow noise, drifting downstream
-    float wv = vnoise(p * 0.75 + vec2(uTime * 0.12, -uTime * 0.08)) * 1.3 + vnoise(p * 2.1 - vec2(0.0, uTime * 0.2)) * 0.25;
-    float fq = fract(d * 0.85 + wv - uTime * 0.05);
-    float line = smoothstep(0.055, 0.0, min(fq, 1.0 - fq)) * smoothstep(0.3, 0.9, d) * (0.55 + 0.45 * nb);
-    float wf = clamp(bank + line * 0.85 + wakeFoam * 0.8, 0.0, 1.0);
-    sc = mix(sc, vec3(0.97, 0.99, 1.0) * (0.6 + 0.5 * sunL), wf * 0.92);
-    col = sc;
-    alpha = smoothstep(0.0, 0.14, d) * 0.97;
-  }
   gl_FragColor = vec4(finish(col, length(uEye - vW)), alpha);
 }`;
 
@@ -680,7 +740,16 @@ function compile(gl: WebGLRenderingContext, type: number, src: string) {
   return sh;
 }
 
-function link(gl: WebGLRenderingContext, vs: string, fs: string, names: string[]) {
+/** phones: the same look with far fewer noise lookups per pixel (see the LITE branches in the shaders) */
+let LITE = false;
+export const setLiteShaders = (on: boolean) => {
+  LITE = on;
+};
+export const isLiteShaders = () => LITE;
+
+function link(gl: WebGLRenderingContext, vsSrc: string, fsSrc: string, names: string[]) {
+  const fs = LITE ? "#define LITE\n" + fsSrc : fsSrc;
+  const vs = LITE ? "#define LITE\n" + vsSrc : vsSrc;
   const prog = gl.createProgram();
   if (!prog) throw new Error("nature: cannot create program");
   const v = compile(gl, gl.VERTEX_SHADER, vs);
@@ -879,7 +948,7 @@ export class Nature {
     const g = this.grass;
     const a = this.r.atmo;
     gl.useProgram(g.prog);
-    gl.disable(gl.CULL_FACE);
+    this.r.setCull(false);
     gl.disable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
@@ -945,7 +1014,7 @@ export class Nature {
     const w = this.water;
     const a = this.r.atmo;
     gl.useProgram(w.prog);
-    gl.disable(gl.CULL_FACE);
+    this.r.setCull(false);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.enable(gl.BLEND);
