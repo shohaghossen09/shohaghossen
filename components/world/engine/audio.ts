@@ -454,6 +454,82 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
   };
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
 
+  /** one bird voice. kind 0 = a songbird (picks one of several songs), 1 = gull, 2 = warbler, 3 = cuckoo, 4 = crow, 5 = woodpecker, 6 = sparrow, 7 = dove, 8 = robin */
+  const birdCall = (kind: number, t: number, pan: number, near: number) => {
+    if (!ctx) return;
+    const v = Math.max(0.05, Math.min(1, near)) * 0.1;
+    const bus = ctx.createGain();
+    bus.gain.value = 1;
+    let out: AudioNode = bus;
+    if (typeof ctx.createStereoPanner === "function") {
+      const pn = ctx.createStereoPanner();
+      pn.pan.value = Math.max(-1, Math.min(1, pan));
+      bus.connect(pn);
+      out = pn;
+    }
+    out.connect(sfxBus);
+    if (kind === 0) kind = [2, 6, 7, 8, 2, 8, 6, 3][Math.floor(rnd() * 8)];
+    if (kind === 1) {
+      // gull: two or three drawn-out, wavering cries
+      const f0 = 900 + rnd() * 200;
+      const n = 2 + Math.floor(rnd() * 2);
+      for (let i = 0; i < n; i++) {
+        const tt = t + i * (0.3 + rnd() * 0.06);
+        tone(bus, "sawtooth", f0 * (1 + i * 0.07), tt, v, 0.012, 0.3, 2400, f0 * (rnd() < 0.5 ? 1.35 : 0.8));
+        tone(bus, "sine", f0 * 2.02 * (1 + i * 0.07), tt, v * 0.3, 0.012, 0.22, 0, f0 * 2.2);
+      }
+    } else if (kind === 2) {
+      // warbler: a quick run of rising and falling notes
+      const base = 2200 + rnd() * 1400;
+      const n = 5 + Math.floor(rnd() * 5);
+      let f = base;
+      for (let i = 0; i < n; i++) {
+        f = Math.max(1800, Math.min(5200, f * (0.82 + rnd() * 0.4)));
+        tone(bus, "sine", f, t + i * 0.075, v * 0.8, 0.005, 0.06, 0, f * (rnd() < 0.5 ? 1.18 : 0.86));
+      }
+    } else if (kind === 3) {
+      // cuckoo: a soft, hollow two-note call
+      const f = 560 + rnd() * 60;
+      tone(bus, "sine", f * 1.26, t, v * 1.5, 0.02, 0.2, 0, f * 1.22);
+      tone(bus, "sine", f, t + 0.28, v * 1.5, 0.02, 0.28, 0, f * 0.97);
+      if (rnd() < 0.6) {
+        tone(bus, "sine", f * 1.26, t + 0.95, v * 1.4, 0.02, 0.2, 0, f * 1.22);
+        tone(bus, "sine", f, t + 1.23, v * 1.4, 0.02, 0.28, 0, f * 0.97);
+      }
+    } else if (kind === 4) {
+      // crow: a rough caw, two or three times
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) {
+        const tt = t + i * 0.34;
+        const f = 380 + rnd() * 90;
+        tone(bus, "sawtooth", f, tt, v * 1.3, 0.012, 0.17, 1500, f * 0.78);
+        noise(bus, tt, v * 0.7, 0.14, "bandpass", 900, 1.2);
+      }
+    } else if (kind === 5) {
+      // woodpecker: a fast knocking drum
+      const n = 9 + Math.floor(rnd() * 8);
+      for (let i = 0; i < n; i++) noise(bus, t + i * 0.042, v * 1.6, 0.025, "bandpass", 1800 + rnd() * 200, 3);
+    } else if (kind === 6) {
+      // sparrow: chattering chips
+      const n = 4 + Math.floor(rnd() * 5);
+      for (let i = 0; i < n; i++) {
+        const f = 3000 + rnd() * 1800;
+        tone(bus, "square", f, t + i * (0.05 + rnd() * 0.05), v * 0.35, 0.003, 0.03, 4200, f * 0.8);
+      }
+    } else if (kind === 7) {
+      // dove: soft, rolling coos
+      const f = 330 + rnd() * 50;
+      const seq = [1, 0.9, 1, 0.9, 0.9];
+      seq.forEach((m, i) => tone(bus, "sine", f * m, t + (i < 1 ? 0 : 0.22 + i * 0.2), v * (i < 1 ? 1.1 : 1.5), 0.03, 0.22, 900, f * m * 0.96));
+    } else {
+      // robin: clear, liquid phrases with a trill
+      const base = 2800 + rnd() * 1000;
+      const ph = [1, 1.25, 1.12, 1.5, 1.2];
+      ph.forEach((m, i) => tone(bus, "sine", base * m, t + i * 0.12, v * 0.9, 0.008, 0.1, 0, base * m * (i % 2 ? 1.1 : 0.9)));
+      for (let i = 0; i < 6; i++) tone(bus, "sine", base * 1.4, t + 0.7 + i * 0.032, v * 0.6, 0.003, 0.03, 0, base * (i % 2 ? 1.5 : 1.3));
+    }
+  };
+
   const api: WorldAudio = {
     unlock() {
       if (unlocked || disposed) return;
@@ -579,16 +655,14 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
         tone(sfxBus, "sine", 85 + rnd() * 20, t, 0.08 * k, 0.004, 0.14, 0, 48);
         noise(sfxBus, t, 0.04 * k, 0.08, "lowpass", 300);
       }
-      // birdsong now and then
+      // birdsong: every few seconds a different bird somewhere around (and sometimes two answering each other)
       birdT -= dt;
       if (birdT < 0) {
-        birdT = 4 + rnd() * 7;
-        const base2 = 2300 + rnd() * 1300;
-        const n = 2 + Math.floor(rnd() * 3);
-        for (let i = 0; i < n; i++) {
-          const tt = t + 0.03 + i * 0.11;
-          tone(sfxBus, "sine", base2, tt, 0.022, 0.01, 0.07, 0, base2 * (1.25 + rnd() * 0.25));
-        }
+        birdT = 1.6 + rnd() * 4.2;
+        const pn = rnd() * 2 - 1;
+        const kind = rnd() < 0.12 ? 4 : rnd() < 0.1 ? 5 : 0;
+        birdCall(kind, t + 0.03, pn, 0.35 + rnd() * 0.5);
+        if (rnd() < 0.35) birdCall(0, t + 0.5 + rnd() * 1.1, -pn * (0.5 + rnd() * 0.5), 0.2 + rnd() * 0.4);
       }
     },
     horn(on) {
@@ -737,26 +811,9 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
     chirp(kind, pan = 0, near = 1) {
       if (!ctx || muted || ctx.state !== "running") return;
       const t = ctx.currentTime;
-      if (t - lastChirp < 0.35) return;
+      if (t - lastChirp < 0.12) return;
       lastChirp = t;
-      const v = Math.max(0.05, Math.min(1, near)) * 0.1;
-      const bus = ctx.createGain();
-      bus.gain.value = 1;
-      let out: AudioNode = bus;
-      if (typeof ctx.createStereoPanner === "function") {
-        const pn = ctx.createStereoPanner();
-        pn.pan.value = Math.max(-1, Math.min(1, pan));
-        bus.connect(pn);
-        out = pn;
-      }
-      out.connect(sfxBus);
-      const f0 = kind === 1 ? 900 + rnd() * 200 : 2600 + rnd() * 1400;
-      const n = kind === 1 ? 2 : 2 + Math.floor(rnd() * 3);
-      for (let i = 0; i < n; i++) {
-        const tt = t + i * (kind === 1 ? 0.32 : 0.085 + rnd() * 0.03);
-        const up = rnd() < 0.5;
-        tone(bus, kind === 1 ? "sawtooth" : "sine", f0 * (1 + i * 0.07), tt, v, 0.006, kind === 1 ? 0.28 : 0.07, kind === 1 ? 2400 : 0, f0 * (up ? 1.35 : 0.8));
-      }
+      birdCall(kind, t, pan, near);
     },
     croak(pan = 0, near = 1) {
       if (!ctx || muted || ctx.state !== "running") return;

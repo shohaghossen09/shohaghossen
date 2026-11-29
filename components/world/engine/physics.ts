@@ -62,7 +62,69 @@ export const basinFrac = (f: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * The dug river channel. `gap` is the distance to the middle line minus the half width (negative = between the banks); the bed is a
+ * smooth bowl whose depth grows from the waterline towards the middle and fades out towards the sea (so it meets the beach).
+ */
+export interface RiverPt { x: number; z: number; hw: number }
+export const RIVER_DEPTH = 1.05;
+/** where (as distance outside the waterline) the bank starts to fall away, and how far inside the full depth is reached */
+export const BANK_OUT = 0.8;
+export const BANK_IN = 3.0;
+export const bankProfile = (g: number) => {
+  const u = clamp((BANK_OUT - g) / (BANK_OUT + BANK_IN), 0, 1);
+  return u * u * (3 - 2 * u);
+};
+export class RiverChannel {
+  readonly cell = 8;
+  private grid = new Map<number, number[]>();
+  constructor(readonly pts: RiverPt[], private fadeFrom: number, private fadeTo: number) {
+    let maxHw = 0;
+    for (const p of pts) maxHw = Math.max(maxHw, p.hw);
+    const pad = maxHw + BANK_OUT + 1;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const x0 = Math.floor((Math.min(a.x, b.x) - pad) / this.cell), x1 = Math.floor((Math.max(a.x, b.x) + pad) / this.cell);
+      const z0 = Math.floor((Math.min(a.z, b.z) - pad) / this.cell), z1 = Math.floor((Math.max(a.z, b.z) + pad) / this.cell);
+      for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+        const k = cx * 4096 + cz;
+        const l = this.grid.get(k);
+        if (l) l.push(i);
+        else this.grid.set(k, [i]);
+      }
+    }
+  }
+  /** channel depth scale at a distance r from the island centre: 1 inland, 0 on the beach */
+  fade(r: number) {
+    const t = clamp((r - this.fadeFrom) / (this.fadeTo - this.fadeFrom), 0, 1);
+    return 1 - t * t * (3 - 2 * t);
+  }
+  /** signed gap to the water's edge and the nearest point's index/fraction, or gap = 1e9 when nowhere near */
+  gap(x: number, z: number): number {
+    const l = this.grid.get(Math.floor(x / this.cell) * 4096 + Math.floor(z / this.cell));
+    if (!l) return 1e9;
+    let best = 1e9;
+    const p = this.pts;
+    for (const i of l) {
+      const a = p[i], b = p[i + 1];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      let t = ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1);
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const d = Math.hypot(a.x + dx * t - x, a.z + dz * t - z) - (a.hw + (b.hw - a.hw) * t);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+  /** how far below the meadow the bed is at (x, z): 0 outside the channel */
+  depth(x: number, z: number): number {
+    const g = this.gap(x, z);
+    if (g > BANK_OUT) return 0;
+    return RIVER_DEPTH * bankProfile(g) * this.fade(Math.hypot(x, z));
+  }
+}
+
 export class Terrain {
+  channel: RiverChannel | null = null;
   ramps: Ramp[] = [];
   bridges: Bridge[] = [];
   basins: Basin[] = [];
@@ -91,6 +153,10 @@ export class Terrain {
       if (h > best) best = h;
     }
     if (best > 0) return best;
+    if (this.channel) {
+      const d = this.channel.depth(x, z);
+      if (d > 0) return -d;
+    }
     for (const q of this.basins) {
       const dx = x - q.x, dz = z - q.z;
       const d2 = dx * dx + dz * dz;
@@ -829,9 +895,13 @@ export function carVsProp(c: CarState, p: Prop, floorUnderCar: number): number {
 }
 
 const MU_WALL = 0.25;
+/** m/s: the fastest a static obstacle may push the car away along its normal */
+const MAX_SEPARATION = 0.9;
+/** rad/s: the fastest a collision may spin the car */
+const MAX_SPIN = 3.2;
 
 /** the car against a static circle obstacle. Returns the impact speed (0 when nothing was hit). */
-export function carVsCircle(c: CarState, sx: number, sz: number, sr: number, sh: number, bounce = 0.32): number {
+export function carVsCircle(c: CarState, sx: number, sz: number, sr: number, sh: number, bounce = 0.06): number {
   if (c.y > sh - 0.15) return 0;
   let hit = 0;
   for (let i = 0; i < CAR.OFFS.length; i++) {
@@ -849,10 +919,14 @@ export function carVsCircle(c: CarState, sx: number, sz: number, sr: number, sh:
     const rz = cz - c.z - nz * CAR.RADIUS;
     const vn = carPointVel(c, nx, nz, rx, rz);
     if (vn >= 0) continue;
-    // restitution fades out at low speed (a nudge must not bounce), a hard hit rebounds a little
-    const e = bounce * clamp((-vn - 1.2) / 7, 0, 1);
+    // a solid object does not throw the buggy back: the hit is (almost) perfectly inelastic, only a faint give remains
+    const e = bounce * clamp((-vn - 3) / 14, 0, 1);
     const jj = (-(1 + e) * vn) / carInvMass(nx, nz, rx, rz);
     carImpulse(c, nx, nz, rx, rz, jj);
+    // however many contacts stack up (a row of rail posts, a cluster of trunks), never leave faster than a gentle roll-off
+    const vAfter = carPointVel(c, nx, nz, rx, rz);
+    if (vAfter > MAX_SEPARATION) carImpulse(c, nx, nz, rx, rz, -(vAfter - MAX_SEPARATION) / carInvMass(nx, nz, rx, rz));
+    c.w = clamp(c.w, -MAX_SPIN, MAX_SPIN);
     // Coulomb friction along the surface: a glancing hit scrubs speed and drags the nose round, like a real scrape
     const tx = -nz, tz = nx;
     const vt = c.vx * tx + c.vz * tz;

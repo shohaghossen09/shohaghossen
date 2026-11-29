@@ -199,3 +199,15 @@ Measured with a software renderer (relative frame cost): grass ~45%, surface sha
 - **Home page, phones**: the character video is shown fitted to the screen (top area) on the portrait layout with the studio wall extended and soft-faded, instead of a cover crop that blew him up. Canvas ignores address-bar height jitter; dpr capped at 1.5 under 768 px.
 - **Website mobile polish** (globals.css): no tap flash, no double-tap delay, lighter glass blur on touch devices, no film grain, animations off on narrow screens; the heavy blurred orbs on /work are desktop only.
 - **SHOBOT** is smaller on phones (0.64 / 0.58) and has 8 new routines: flex, robot dance, backflip, sneeze, salute, dizzy (after a spin), football kick, shimmy, each with its own quips. Clicking him now does a hello or a random routine; three fast clicks = spin then dizzy.
+
+## Round 13: a real river bed, deeper ponds, flames, bird calls, denser meadow, sharper phones
+- **The river is dug into the ground.** `physics.ts` `RiverChannel` gives the bed depth (1.05 u at the middle, soft banks, fading to nothing before the beach); `Terrain.at()` uses it, so the buggy really drives down into it and the wheels sit in water below -0.26. The meadow floor has a hole there (blue channel of the painted map, discarded in the turf shader), a trench mesh with a sandy bed fills it, and the water surface sits a hand below the meadow. Water depth uses the same factor as the ponds (x3.6), so river, ponds and sea are one colour.
+- **Ponds** are about twice as deep (basin 0.95 / 0.72 / 0.62 / 0.55). Their muddy bank rings are trimmed where the river passes.
+- **Roads and the plaza are cut where the river runs** (the bridges carry the traffic); the plaza floor is a grid with the river's cells left out plus a stone kerb. Bridge decks sit at road height, have stone thresholds, taller end posts and rails that come down to knee height at the ends.
+- **Bowling-pin sets on the roads** (physics props, knock them over).
+- **Start name only**: the plaza letters are gone, SHOHAG / HOSSEN stand at the start point.
+- **Car no longer rebounds at full speed** from solid objects (inelastic collision response, rebound speed capped, spin capped).
+- **Meadow**: three layers (packed lawn, mid meadow, large far blades up to ~90 u) so grass covers the whole island, not just around the car.
+- **Flames**: tongues of fire (hot core, orange body, red tip, then smoke) for every camp fire, and a fireball plus a fire that keeps burning for a few seconds after each drum blast.
+- **Birds**: eight voices (songbird, gull, warbler, cuckoo, crow, woodpecker, sparrow, dove, robin) and a call every 1.5 - 6 s from a random side.
+- **Phones**: render density up to 2.0 (budget 1.35 M pixels, floor 0.6) instead of 1.0, 384 px shadow map. The frame-time controller still trims it on slow phones.

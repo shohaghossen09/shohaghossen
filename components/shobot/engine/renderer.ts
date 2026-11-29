@@ -342,6 +342,8 @@ export class Renderer {
   holeA = new Float32Array(24);
   holeB = new Float32Array(6);
   holeN = 0;
+  /** half-size of the painted island map (bound on texture unit 1 by the meadow); 0 = no river channel to cut */
+  maskHalf = 0;
 
   private main: { prog: WebGLProgram; u: Uniforms };
   private outline: { prog: WebGLProgram; u: Uniforms };
@@ -905,6 +907,8 @@ export class Renderer {
         gl.uniform4fv(rm.u.uHoleA, this.holeA);
         gl.uniform1fv(rm.u.uHoleB, this.holeB);
         gl.uniform1f(rm.u.uHoleN, this.holeN);
+        gl.uniform1i(rm.u.uMask, 1);
+        gl.uniform1f(rm.u.uMaskHalf, this.maskHalf);
       }
       gl.uniform3f(rm.u.uSwayP, mat.sway ?? 0, mat.swayH ?? 4, mat.flut ?? 0);
       gl.uniform1f(rm.u.uTurf, mat.turf ?? 0);

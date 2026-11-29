@@ -19,7 +19,7 @@ export interface MaskSpec {
   /** paved plazas (no grass) */
   plazas?: { x: number; z: number; r: number }[];
   /** rivers: a centre line and a width (no grass in the water) */
-  rivers?: { pts: V2[]; w: number; ws?: number[] }[];
+  rivers?: { pts: V2[]; w: number; ws?: number[]; /** width of the dug-out channel (the ground is cut away there: blue channel) */ hole?: number[] }[];
 }
 
 export interface IslandMask {
@@ -119,6 +119,32 @@ export function paintMask(spec: MaskSpec): IslandMask {
     rv.pts.forEach((p, i) => (i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])));
     g.stroke();
   }
+  // the dug channel: the blue channel marks where the ground is cut away (the turf shader discards there)
+  g.strokeStyle = "rgb(0,0,255)";
+  for (const rv of spec.rivers ?? []) {
+    if (!rv.hole) continue;
+    g.lineCap = "butt";
+    for (let i = 0; i < rv.pts.length - 1; i++) {
+      const w = Math.min(rv.hole[i], rv.hole[i + 1]);
+      if (w < 0.1) continue;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(rv.pts[i][0], rv.pts[i][1]);
+      g.lineTo(rv.pts[i + 1][0], rv.pts[i + 1][1]);
+      g.stroke();
+    }
+    // round the joints without growing the channel
+    g.fillStyle = "rgb(0,0,255)";
+    for (let i = 1; i < rv.pts.length - 1; i++) {
+      const w = Math.min(rv.hole[i], rv.hole[i + 1], rv.hole[i - 1]);
+      if (w < 0.1) continue;
+      g.beginPath();
+      g.arc(rv.pts[i][0], rv.pts[i][1], w / 2, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.strokeStyle = "rgb(0,0,0)";
+  g.fillStyle = "rgb(0,0,0)";
   for (const z of spec.zones) disc(z[0], z[1], ZONE_R + 0.6);
   for (const q of spec.ramps) {
     g.save();

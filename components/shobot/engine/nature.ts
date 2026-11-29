@@ -246,6 +246,8 @@ uniform sampler2D uTrk;
 uniform vec4 uTrkP;
 uniform vec4 uHoleA[6];
 uniform float uHoleB[6];
+uniform sampler2D uMask;
+uniform float uMaskHalf;
 uniform float uHoleN;
 uniform mat3 uInvV;
 uniform vec3 uEye;
@@ -256,6 +258,10 @@ void main() {
   vec3 N = normalize(uInvV * Nv);
   vec3 wp = uInvV * vV + uEye;
   vec3 V = normalize(uEye - wp);
+  // the river channel is dug into the meadow: the painted map's blue channel marks where the ground is cut away
+  if (uTurf > 0.0 && uMaskHalf > 0.0) {
+    if (texture2D(uMask, wp.xz / (2.0 * uMaskHalf) + 0.5).b > 0.5) discard;
+  }
   // the meadow has real basins dug out for the ponds: leave a hole in the turf where the ground drops away
   if (uTurf > 0.0 && uHoleN > 0.5) {
     for (int i = 0; i < 6; i++) {
@@ -769,7 +775,7 @@ function link(gl: WebGLRenderingContext, vsSrc: string, fsSrc: string, names: st
 
 export const REAL_UNIFORMS = [
   "uMV", "uP", "uNM", "uBase", "uShade", "uEmit", "uSpec", "uShine", "uFol", "uInvV", "uEye", "uTurf",
-  "uTrail", "uSurf", "uTrk", "uTrkP", "uHoleA[0]", "uHoleB[0]", "uHoleN",
+  "uTrail", "uSurf", "uTrk", "uTrkP", "uHoleA[0]", "uHoleB[0]", "uHoleN", "uMask", "uMaskHalf",
   "uSwayP", "uWindV", "uTimeV", "uIVv", "uEyeV",
   "uSunW", "uSunCol", "uSkyUp", "uSkyHor", "uGroundB", "uFogCol", "uFog", "uExp", "uTime",
   "uNight", "uMoonW", "uHLP0", "uHLP1", "uHLD", "uHLK",
