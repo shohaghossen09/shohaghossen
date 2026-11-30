@@ -301,11 +301,11 @@ export function stepCar(c: CarState, inp: CarInput, dt: number, T: Terrain, grip
         if (rpm > 1) a *= Math.max(0, 1 - (rpm - 1) * 9);
         drive = a;
       } else if (thr < -0.02 && vf > 0.8) braking = -thr * BRAKE;
-      else drive = -(0.9 + 3.2 * c.rpm); // engine braking
+      else drive = -(vf >= 0 ? 1 : -1) * (0.9 + 3.2 * c.rpm); // engine braking: always against the direction of travel (it used to push a car that had been knocked backwards on, away from the wall)
     } else {
       if (thr < -0.02) drive = thr * 13 * Math.max(0, 1 - (-vf / 9) ** 2);
       else if (thr > 0.02 && vf < -0.8) braking = thr * BRAKE;
-      else drive = 0.9 + 3.2 * c.rpm;
+      else drive = -(vf >= 0 ? 1 : -1) * (0.9 + 3.2 * c.rpm);
     }
   }
   const dirV = vf >= 0 ? 1 : -1;
@@ -524,7 +524,7 @@ export const PROP_DEFS: Record<PropKind, PropDef> = {
   ball: { kind: "ball", r: 0.85, half: [0.85, 0.85, 0.85], mass: 0.8, restitution: 0.62, mu: 0.0, upW: 1, arm: 0, lift: 0.18 },
   pin: { kind: "pin", r: 0.46, half: [0.44, 1.1, 0.44], mass: 0.5, restitution: 0.4, mu: 0.45, upW: 0.55, arm: 1.2, lift: 0.3 },
   /** a big standing letter: a tall slab that tips over and lies on its flat face */
-  letter: { kind: "letter", r: 0.66, half: [0.6, 0.87, 0.25], mass: 1.6, restitution: 0.12, mu: 0.9, upW: 0.82, arm: 2.4, lift: 0.16 },
+  letter: { kind: "letter", r: 0.78, half: [0.68, 0.98, 0.39], mass: 2.4, restitution: 0.12, mu: 0.9, upW: 0.82, arm: 2.4, lift: 0.16 },
   /** a slim iron lamp-post: topples over like a skittle and lies on its side */
   lamp: { kind: "lamp", r: 0.42, half: [0.25, 2.05, 0.25], mass: 3.0, restitution: 0.2, mu: 0.6, upW: 0.5, arm: 1.8, lift: 0.14 },
   /** a park bench: sits on its feet, can be shoved about and flipped */
@@ -896,7 +896,7 @@ export function carVsProp(c: CarState, p: Prop, floorUnderCar: number): number {
 
 const MU_WALL = 0.25;
 /** m/s: the fastest a static obstacle may push the car away along its normal */
-const MAX_SEPARATION = 0.9;
+const MAX_SEPARATION = 0.4;
 /** rad/s: the fastest a collision may spin the car */
 const MAX_SPIN = 3.2;
 

@@ -23,7 +23,7 @@ import { paintMask, MASK_HALF, MASK_SIZE } from "./mask";
 import { birch, boulders, flowers, lump, oak, palm, reeds, spruce, poplar, bush, type Part, type Rnd, type Tree } from "./flora";
 import { BOARD_H, BOARD_PIC_H, paintBoard, type BoardContent } from "./boards";
 import type { Decal } from "../../shobot/engine/renderer";
-import { barn, barrel, bench, campfire, logSeat, fallenLog, fence, hayBale, lampPost, LAMP_GLOW_Y, lanternBox, lighthouse, lilies, lounger, mushrooms, paleBlock, pier, rowboat, signpost, stoneWall, stump, tent, umbrella } from "./props";
+import { barn, barrel, bench, campfire, logSeat, fallenLog, fence, hayBale, lampPost, LAMP_GLOW_Y, lanternBox, lighthouse, lilies, lounger, paleBlock, pier, rowboat, signpost, stoneWall, stump, tent, umbrella } from "./props";
 import {
   MeshBuilder, cylinder, disc, fixWinding, lathe, place, plane, ring, roundedBox, sphere, torus, transformMesh,
   type MeshData,
@@ -67,6 +67,9 @@ export interface WorldOptions {
   onFail?: () => void;
   /** lettering for the six station signs, in station order (blank signs if omitted) */
   boards?: BoardContent[];
+  /** the projects shown as exhibits on the works stage (title + colour), and the click / Enter callback with the project index */
+  works?: { title: string; color: string }[];
+  onWork?: (index: number | null) => void;
 }
 
 export interface MapFeatures {
@@ -96,6 +99,10 @@ export interface WorldInstance {
   /** start audio from a user gesture (also happens automatically on the first key press or tap) */
   unlockAudio(): void;
   setTheme(index: number): void;
+  /** the exhibit under a screen point (CSS px relative to the canvas), or -1; `open` also fires onWork for it */
+  pickWork(x: number, y: number, open?: boolean): number;
+  /** open the exhibit the buggy is parked beside (Enter key); returns false if none is near */
+  openNearWork(): boolean;
   dispose(): void;
 }
 
@@ -861,6 +868,65 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       break;
     }
   }
+  // ---- where the name stands: open ground close to the start roundabout, reserved before the river, trees and rocks are placed
+  // (so nothing grows on it), with a paved pad under the letters
+  let nameSpot: [number, number] | null = null;
+  {
+    const ok = (cx: number, cz: number) => {
+      for (let k = -5; k <= 5; k++) for (const dz of [-4.3, -2, 0, 2, 4.3]) {
+        const x = cx + k * 1.4, z = cz + dz;
+        if (roadClearance(x, z) < 1.6 || distToZone(x, z) < ZONE_R + 5 || Math.hypot(x, z) > PLAY_R - 12) return false;
+        if (taken.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + 1.5)) return false;
+        for (const q of ponds) if (Math.hypot(q.x - x, q.z - z) < q.r * 1.55 + 2) return false;
+        for (const q of terrain.ramps) if (Math.hypot(q.x - x, q.z - z) < 9) return false;
+      }
+      return true;
+    };
+    let bs = 1e9;
+    for (let ang = 0; ang < 360; ang += 4) for (let d = 12; d < 40; d += 1.2) {
+      const cx = Math.cos((ang * Math.PI) / 180) * d, cz = Math.sin((ang * Math.PI) / 180) * d;
+      const sc = d + (cz > 0 ? 7 : 0) + Math.abs(cx) * 0.2;
+      if (sc < bs && ok(cx, cz)) { bs = sc; nameSpot = [cx, cz]; }
+    }
+    if (nameSpot) {
+      for (let k = -5; k <= 5; k++) for (const dz of [-3.6, 0, 3.6]) taken.push({ x: nameSpot[0] + k * 1.4, z: nameSpot[1] + dz, r: 2.6 });
+      part("namePad", Object.assign(mat("#c9c0b2", { spec: 0.06, shade: 0.25 }), { trail: 1 }), false, 0, roundedBox(13.6, 0.12, 8.0, 0.04, 1), TRS(nameSpot[0], 0, nameSpot[1]));
+      part("namePadEdge", shoulderMat, false, 0, roundedBox(14.2, 0.1, 8.6, 0.04, 1), TRS(nameSpot[0], -0.015, nameSpot[1]));
+    }
+  }
+
+  // ---- the works gallery: one round stone stage with an exhibit for every project, on the clearest open ground not too far from the start
+  let worksSpot: { x: number; z: number; R: number } | null = null;
+  {
+    const okAt = (cx: number, cz: number, R: number) => {
+      for (let a = 0; a < 360; a += 30) for (const f of [0.3, 0.65, 1]) {
+        const x = cx + Math.cos((a * Math.PI) / 180) * R * f, z = cz + Math.sin((a * Math.PI) / 180) * R * f;
+        if (roadClearance(x, z) < 1.8 || distToZone(x, z) < ZONE_R + 4) return false;
+        if (Math.hypot(x, z) > PLAY_R - 6) return false;
+      }
+      if (roadClearance(cx, cz) < 1.8 || distToZone(cx, cz) < ZONE_R + 4) return false;
+      if (taken.some((t) => Math.hypot(t.x - cx, t.z - cz) < t.r + R * 0.9)) return false;
+      for (const q of ponds) if (Math.hypot(q.x - cx, q.z - cz) < q.r * 1.55 + R) return false;
+      for (const q of terrain.ramps) if (Math.hypot(q.x - cx, q.z - cz) < R + 6) return false;
+      return true;
+    };
+    for (const R of [11.5, 10, 8.8]) {
+      let best = 1e9;
+      for (let ang = 0; ang < 360; ang += 5) for (let d = 18; d < 70; d += 1.5) {
+        const cx = Math.cos((ang * Math.PI) / 180) * d, cz = Math.sin((ang * Math.PI) / 180) * d;
+        const sc = d + Math.abs(Math.hypot(cx - (nameSpot ? nameSpot[0] : 0), cz - (nameSpot ? nameSpot[1] : 0)) - 24) * 0.4;
+        if (sc < best && okAt(cx, cz, R)) { best = sc; worksSpot = { x: cx, z: cz, R }; }
+      }
+      if (worksSpot) break;
+    }
+    if (worksSpot) {
+      const { x: WX, z: WZ, R: WR } = worksSpot;
+      for (let a = 0; a < 360; a += 40) for (const f of [0.35, 0.8]) taken.push({ x: WX + Math.cos((a * Math.PI) / 180) * WR * f, z: WZ + Math.sin((a * Math.PI) / 180) * WR * f, r: 3.2 });
+      taken.push({ x: WX, z: WZ, r: 4 });
+      part("worksPad", Object.assign(mat("#cfc6b6", { spec: 0.06, shade: 0.25 }), { trail: 1 }), false, 0, cylinder(WR, WR, 0.14, 56), TRS(WX, 0.07, WZ));
+      part("worksPadEdge", shoulderMat, false, 0, cylinder(WR + 0.7, WR + 0.7, 0.1, 56), TRS(WX, 0.03, WZ));
+    }
+  }
   // ---- the river: one long river from shore to shore, winding through the plaza. It is a shallow ford (no walls, nothing dug),
   // so the buggy can drive straight in; wherever it crosses a road there is a proper bridge.
   const RIVER_W = 5.4;
@@ -953,14 +1019,14 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const pt = river.pts[c.i];
       if (Math.hypot(pt.x - PX, pt.z - PZ) < PR + 2) continue;
       const rn = roadNearest(pt.x, pt.z);
-      const span = (2 * (pt.hw + 1.5)) / Math.max(0.6, c.sin) + 0.6;
+      const span = (2 * (pt.hw + 3.2)) / Math.max(0.6, c.sin) + 0.6; // the flat deck runs well past both banks, so it always lands on solid ground
       bridgeDefs.push({ x: rn.px, z: rn.pz, yaw: Math.atan2(rn.tx, rn.tz), width: rn.w + 0.4, span, ramp: BRIDGE_RAMP, height: BRIDGE_H, y0: 0.07 });
     }
     // the plaza bridge, level with the cobbles
     {
       const bz = PZ - 1.2;
       const hwB = river.pts.reduce((m, q) => (Math.abs(q.z - bz) < Math.abs(m.z - bz) ? q : m), river.pts[0]);
-      bridgeDefs.push({ x: hwB.x, z: bz, yaw: Math.PI / 2, width: 5.0, span: 2 * (hwB.hw + 1.4), ramp: BRIDGE_RAMP, height: BRIDGE_H, y0: 0.05 });
+      bridgeDefs.push({ x: hwB.x, z: bz, yaw: Math.PI / 2, width: 5.0, span: 2 * (hwB.hw + 3.0), ramp: BRIDGE_RAMP, height: BRIDGE_H, y0: 0.05 });
     }
     for (const d of bridgeDefs) terrain.bridges.push({ x: d.x, z: d.z, yaw: d.yaw, width: d.width, span: d.span, ramp: d.ramp, height: d.height });
     // keep trees, houses and props away from the whole length of the water
@@ -1161,7 +1227,6 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const reedPond = pool(5, 10, (r) => reeds(r, 14));
   const FLR = ["flY", "flW", "flP", "flV", "flO"];
   const flowerP = FLR.map((role, i) => pool(3, 20 + i, (r) => flowers(r, role, 16, 1.2)));
-  const mushP = pool(4, 30, (r) => mushrooms(r));
   const stumpP = pool(3, 31, (r) => stump(r));
   const logP = pool(3, 32, (r) => fallenLog(r));
   type Species = "oak" | "blossom" | "birch" | "spruce" | "poplar";
@@ -1229,7 +1294,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const x = c[0] + Math.cos(a) * d, z = c[1] + Math.sin(a) * d;
       const q = k % 6;
       if (q < 2) plantBush(x, z);
-      else if (q === 2 && free(x, z, 0.6)) { put(mushP[k % 4].parts, x, 0, z, rand() * 6.28, 1.2); }
+      else if (q === 2) { /* no scattered mushrooms: a cleaner forest floor */ }
       else if (q === 3 && free(x, z, 0.7)) { put(stumpP[k % 3].parts, x, 0, z, rand() * 6.28, 0.9 + rand() * 0.5); taken.push({ x, z, r: 0.7 }); colliders.push({ x, z, r: 0.5, h: 1 }); }
       else if (q === 4 && free(x, z, 1.4)) { put(logP[k % 3].parts, x, 0, z, rand() * 6.28, 1); taken.push({ x, z, r: 1.3 }); }
       else if (q === 5) plantRock(x, z, 0.8);
@@ -1748,7 +1813,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
     return o;
   });
-  const islandMask = paintMask({ zones: zones.map((q) => q.pos), pondShapes, ramps: terrain.ramps.map((q) => ({ x: q.x, z: q.z, yaw: q.yaw })), patches, plazas: plaza ? [{ x: plaza.x, z: plaza.z, r: plaza.R + 1.2 }] : [], rivers: river.pts.length ? [{ pts: river.pts.map((q) => [q.x, q.z] as V2), w: RIVER_W + 1.2, ws: river.pts.map((q) => 2 * (q.hw + 1.6)), hole: river.pts.map((q) => (terrain.channel && terrain.channel.fade(Math.hypot(q.x, q.z)) > 0.004 ? 2 * (q.hw + BANK_OUT - 0.15) : 0)) }] : [] });
+  const islandMask = paintMask({ zones: zones.map((q) => q.pos), pondShapes, ramps: terrain.ramps.map((q) => ({ x: q.x, z: q.z, yaw: q.yaw })), patches, plazas: [...(plaza ? [{ x: plaza.x, z: plaza.z, r: plaza.R + 1.2 }] : []), ...(worksSpot ? [{ x: worksSpot.x, z: worksSpot.z, r: worksSpot.R + 1 }] : []), ...(nameSpot ? [-2, -1, 0, 1, 2].map((k) => ({ x: nameSpot![0] + k * 2.5, z: nameSpot![1], r: 4.9 })) : [])], rivers: river.pts.length ? [{ pts: river.pts.map((q) => [q.x, q.z] as V2), w: RIVER_W + 1.2, ws: river.pts.map((q) => 2 * (q.hw + 1.6)), hole: river.pts.map((q) => (terrain.channel && terrain.channel.fade(Math.hypot(q.x, q.z)) > 0.004 ? 2 * (q.hw + BANK_OUT - 0.15) : 0)) }] : [] });
   if (nature && islandMask.data) {
     nature.setMask(islandMask.data, MASK_SIZE, MASK_HALF);
     renderer.maskHalf = MASK_HALF;
@@ -1757,13 +1822,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       [
         // three layers so the meadow fills the whole island: a packed lawn around the buggy, a mid meadow, and big blades far out
         { chunks: lite ? 3 : 4, tufts: 3200, win: lite ? 26 : 32, scale: 1.0 },
-        { chunks: lite ? 2 : 3, tufts: 3200, win: lite ? 62 : 70, scale: 1.55, far: true },
-        { chunks: lite ? 2 : 3, tufts: 3200, win: lite ? 150 : 180, scale: 2.2, far: true },
+        { chunks: lite ? 3 : 4, tufts: 3200, win: lite ? 52 : 58, scale: 1.45, far: true },
+        { chunks: lite ? 3 : 4, tufts: 3200, win: lite ? 92 : 102, scale: 1.75, far: true },
+        { chunks: lite ? 3 : 4, tufts: 3200, win: lite ? 125 : 155, scale: 2.1, far: true },
       ],
       mulberry32(99),
     );
-    // phones and tablets start with a lighter meadow (the adaptive quality still trims it further if needed)
-    if (lite) nature.grassDraw = 4;
+    // the adaptive quality trims the meadow only after the resolution is spent, and never below grassFloor (a bare ring round the buggy looks broken)
   }
 
   // upload baked groups
@@ -2018,28 +2083,18 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   // ---- the name in big letters on the plaza: chunky pale blocks of stone, every one a heavy slab that tips over, slides and clunks like brick
   if (plaza) {
     // real letter shapes: every glyph is a few thick, round-ended strokes (lines and arcs) extruded into a chunky slab
-    const LW = 1.2, LH = 1.75, T = 0.3, D = 0.5;
+    const LW = 1.35, LH = 1.95, T = 0.44, D = 0.78;
     const HW = LW / 2 - T / 2, HH = LH / 2 - T / 2;
     type Seg = [number, number, number, number];
-    const arc = (cx: number, cy: number, rx: number, ry: number, d0: number, d1: number, n: number): Seg[] => {
-      const out: Seg[] = [];
-      let px = 0, py = 0;
-      for (let i = 0; i <= n; i++) {
-        const a = ((d0 + ((d1 - d0) * i) / n) * Math.PI) / 180;
-        const x = cx + Math.cos(a) * rx, y = cy + Math.sin(a) * ry;
-        if (i) out.push([px, py, x, y]);
-        px = x; py = y;
-      }
-      return out;
-    };
+    // blocky capitals built from straight square-ended bars, like bricks stacked into letters
     const GLYPH: Record<string, Seg[]> = {
       H: [[-HW, -HH, -HW, HH], [HW, -HH, HW, HH], [-HW, 0, HW, 0]],
-      E: [[-HW, -HH, -HW, HH], [-HW, HH, HW, HH], [-HW, 0, HW * 0.8, 0], [-HW, -HH, HW, -HH]],
-      N: [[-HW, -HH, -HW, HH], [HW, -HH, HW, HH], [-HW, HH, HW, -HH]],
-      A: [[-HW, -HH, 0, HH], [HW, -HH, 0, HH], [-HW * 0.55, -0.24, HW * 0.55, -0.24]],
-      O: arc(0, 0, HW, HH, 0, 360, 18),
-      S: [...arc(0, HH / 2, HW, HH / 2, 25, 270, 9), ...arc(0, -HH / 2, HW, HH / 2, 90, -155, 9)],
-      G: [...arc(0, 0, HW, HH, 42, 360, 14), [HW, 0, 0.04, 0]],
+      E: [[-HW, -HH, -HW, HH], [-HW, HH, HW, HH], [-HW, 0, HW * 0.85, 0], [-HW, -HH, HW, -HH]],
+      N: [[-HW, -HH, -HW, HH], [HW, -HH, HW, HH], [-HW + 0.05, HH - 0.1, HW - 0.05, -HH + 0.1]],
+      A: [[-HW, -HH, -HW * 0.35, HH], [HW, -HH, HW * 0.35, HH], [-HW * 0.35, HH, HW * 0.35, HH], [-HW * 0.6, -0.2, HW * 0.6, -0.2]],
+      O: [[-HW, -HH, -HW, HH], [HW, -HH, HW, HH], [-HW, HH, HW, HH], [-HW, -HH, HW, -HH]],
+      S: [[-HW, HH, HW, HH], [-HW, 0, -HW, HH], [-HW, 0, HW, 0], [HW, -HH, HW, 0], [-HW, -HH, HW, -HH]],
+      G: [[-HW, -HH, -HW, HH], [-HW, HH, HW, HH], [-HW, -HH, HW, -HH], [HW, -HH, HW, 0], [0.05, 0, HW, 0]],
     };
     // white stone with a hint of lavender in the shade (the reference letters are white, shaded violet)
     const palette = ["#f5f1ff", "#f0ebff"].map((c) => mat(c, { spec: 0.16, shine: 26, shade: 0.35 }));
@@ -2049,8 +2104,9 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (!m) {
         const b = new MeshBuilder();
         for (const [x0, y0, x1, y1] of GLYPH[ch]) {
-          const len = Math.hypot(x1 - x0, y1 - y0) + T * 0.55;
-          b.add(roundedBox(len, T, D, 0.1, 2), TRS((x0 + x1) / 2, (y0 + y1) / 2, 0, 0, 0, Math.atan2(y1 - y0, x1 - x0)));
+          const diag = Math.abs(x1 - x0) > 0.05 && Math.abs(y1 - y0) > 0.05;
+          const len = Math.hypot(x1 - x0, y1 - y0) + T * (diag ? 0.8 : 1);
+          b.add(roundedBox(len, T, D, 0.05, 1), TRS((x0 + x1) / 2, (y0 + y1) / 2, 0, 0, 0, Math.atan2(y1 - y0, x1 - x0)));
         }
         m = up(b.done()[0]);
         glyphMesh.set(ch, m);
@@ -2058,7 +2114,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       return m;
     };
     const row = (text: string, cx: number, cz: number, seed: number) => {
-      const gap = 1.55;
+      const gap = 1.78;
       const x0 = cx - ((text.length - 1) * gap) / 2;
       for (let i = 0; i < text.length; i++) {
         const p = newProp("letter", x0 + i * gap, cz, 0, 0.05);
@@ -2067,28 +2123,11 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       }
     };
     // (the name stands only at the start: see below)
-    // the name again at the start: the clearest patch of grass in front of the roundabout, readable from where the buggy begins
-    {
-      const rowsZ = [-2.1, 2.1];
-      const ok = (cx: number, cz: number) => {
-        for (const dz of rowsZ) for (let k = -4; k <= 4; k++) {
-          const x = cx + k * 1.3, z = cz + dz;
-          if (noGo(x, z, 1.1, 0.7)) return false;
-          if (taken.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + 1.1)) return false;
-          if (colliders.some((c) => c.h > 0.3 && Math.hypot(c.x - x, c.z - z) < c.r + 1.1)) return false;
-        }
-        return true;
-      };
-      let best: [number, number] | null = null, bs = 1e9;
-      for (let ang = 0; ang < 360; ang += 6) for (let d = 11; d < 40; d += 1.5) {
-        const cx = Math.cos((ang * Math.PI) / 180) * d, cz = Math.sin((ang * Math.PI) / 180) * d;
-        const sc = d + (cz > 0 ? 9 : 0) + Math.abs(cx) * 0.25;
-        if (sc < bs && ok(cx, cz)) { bs = sc; best = [cx, cz]; }
-      }
-      if (best) {
-        row("SHOHAG", best[0], best[1] - 2.1, 1);
-        row("HOSSEN", best[0], best[1] + 2.1, 4);
-      }
+    // the name at the start, on a paved pad of its own (the spot was chosen before the meadow was painted, see nameSpot)
+    if (nameSpot) {
+      const [nx, nz] = nameSpot;
+      row("SHOHAG", nx, nz - 2.0, 1);
+      row("HOSSEN", nx, nz + 2.0, 4);
     }
     // toys for the plaza: footballs on the cobbles, a small crate tower and a cone slalom (all clear of the water and the bridge)
     for (let i = 0; i < 4; i++) spawn("ball", plaza.x - 3.4 + i * 1.9 - 3, plaza.z + 5.6 + (i % 2) * 1.2, ballM[i % 4], ballMesh, 0, 1, 0.05);
@@ -2193,7 +2232,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       }
     }
     // pumpkin patches
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < 0; k++) { // (removed: loose pumpkins were visual noise)
       const s = spot(2.4);
       if (!s) continue;
       for (let i = 0; i < 4; i++) {
@@ -2202,7 +2241,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       }
     }
     // loose hay bales
-    for (let k = 0; k < 10; k++) {
+    for (let k = 0; k < 2; k++) {
       const s = spot(1.2);
       if (s) addBrk("hay", s[0], s[1], 0.8, rand() * 6);
     }
@@ -2251,6 +2290,48 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const chain: { t: number; b: Brk }[] = [];
   const fireM = [mat("#ff7a1c", { emissive: 1, spec: 0 }), mat("#ffd23d", { emissive: 1, spec: 0 }), mat("#ff4a1a", { emissive: 1, spec: 0 })];
   const charM = mat("#2b2522", { spec: 0.1 });
+  // the fireball: a solid glowing ball with lava lumps on it (colours are set every frame from the blast's age)
+  const fbMesh = up(sphere(1, 18, 12));
+  const fbBody = matRaw("#ffcf3a", { spec: 0 }), fbLava = matRaw("#ff6a14", { spec: 0 });
+  const FB_DIRS: Vec3[] = Array.from({ length: 7 }, (_, i) => {
+    const y = 1 - (i + 0.5) * (2 / 7), r = Math.sqrt(1 - y * y), a = i * 2.39996;
+    return [Math.cos(a) * r, y, Math.sin(a) * r] as Vec3;
+  });
+  const setFb = (m: Material, c: Vec3, e: number) => {
+    m.base = [c[0] * 0.55, c[1] * 0.55, c[2] * 0.55]; m.shade = m.base; m.rim = m.base;
+    m.emissive = [c[0] * e, c[1] * e, c[2] * e];
+  };
+  const fbTmp = mat4();
+  const ID3 = mat3();
+  rotEuler(ID3, 0, 0, 0);
+  const drawFireballs = () => {
+    for (const bl of blasts) {
+      const t = bl.age, P = Math.min(1.3, bl.power);
+      if (t > 1.45) continue;
+      const R = 2.3 * P;
+      // swell (0 - 0.14 s), hold and boil (to 0.55 s), then it cools, darkens and shrinks away
+      const grow = Math.min(1, t / 0.14);
+      const sw = 1 - Math.pow(1 - grow, 3);
+      const cool = Math.max(0, Math.min(1, (t - 0.45) / 0.9));
+      const rad = R * (0.25 + 0.78 * sw) * (1 - 0.7 * cool * cool) * (1 + 0.04 * Math.sin(t * 40));
+      if (rad < 0.12) continue;
+      const cy = 0.35 + rad * 0.85 + t * 0.5 * (1 - cool);
+      // the body goes from white-yellow to a dark crust; the lumps stay molten longer
+      setFb(fbBody, [1 - 0.8 * cool, 0.78 - 0.7 * cool, 0.16 - 0.1 * cool], 0.85 * (1 - cool) + 0.08);
+      setFb(fbLava, [1, 0.42 - 0.2 * cool, 0.06], 1.05 * (1 - 0.5 * cool * cool));
+      fromTRS(fbTmp, [bl.x, cy, bl.z], ID3, [rad, rad * 0.94, rad]);
+      renderer.draw(fbMesh, fbTmp, fbBody);
+      const spin = t * 1.8;
+      for (let i = 0; i < FB_DIRS.length; i++) {
+        const d = FB_DIRS[i];
+        const cs = Math.cos(spin), sn = Math.sin(spin);
+        const dx = d[0] * cs - d[2] * sn, dz = d[0] * sn + d[2] * cs;
+        const lr = rad * (0.38 + 0.1 * Math.sin(t * 17 + i * 2));
+        fromTRS(fbTmp, [bl.x + dx * rad * 0.82, cy + d[1] * rad * 0.8, bl.z + dz * rad * 0.82], ID3, [lr, lr, lr]);
+        renderer.draw(fbMesh, fbTmp, fbLava);
+      }
+    }
+  };
   const blobMesh = up(sphere(0.5, 8, 6));
   const explode = (b: Brk, vx: number, vz: number, sp: number, power = 1) => {
     b.alive = false;
@@ -2263,7 +2344,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       shards.push({
         x: b.x, y: y0, z: b.z, vx: Math.cos(ang) * out, vy: 3 + rand() * 8, vz: Math.sin(ang) * out,
         a: rand() * 6, b: rand() * 6, c: rand() * 6, wa: (rand() - 0.5) * 9, wb: (rand() - 0.5) * 9, wc: (rand() - 0.5) * 9,
-        sx: sz, sy: sz, sz, age: 0, mat: i % 5 === 4 ? charM : fireM[i % 3], mesh: blobMesh, life: 0.7 + rand() * 0.8,
+        sx: sz, sy: sz, sz, age: 0, mat: i % 5 >= 3 ? charM : fireM[i % 3], mesh: blobMesh, life: 1.6 + rand() * 2.6,
       });
     }
     for (let i = 0; i < 22; i++) {
@@ -2272,12 +2353,12 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
     for (let i = 0; i < 6; i++) emitDust(b.x + (Math.random() - 0.5) * 1.4, b.z + (Math.random() - 0.5) * 1.4, vx, vz, 2.2 + Math.random() * 1.8);
     // the fireball: a boiling column of flame that climbs and spreads, and a fire that keeps burning where the drum stood
-    for (let i = 0; i < (lite ? 36 : 70); i++) {
+    for (let i = 0; i < (lite ? 8 : 16); i++) {
       const a = Math.random() * 6.28, o = Math.random() * 2.6 * power;
       emitFlame(b.x + Math.cos(a) * 0.4, 0.4 + Math.random() * 0.5, b.z + Math.sin(a) * 0.4, Math.cos(a) * o, 2.5 + Math.random() * 6 * power, Math.sin(a) * o, 1.2 + Math.random() * 1.6 * power, 0.7 + Math.random() * 0.9);
     }
     for (let i = 0; i < 6; i++) emitSpark(b.x, 1 + Math.random() * 1.5, b.z, (Math.random() - 0.5) * 2, 1.5 + Math.random(), (Math.random() - 0.5) * 2, 1.0 + Math.random() * 0.8, [0.2, 0.2, 0.22], 3.2, -0.2, 2.6);
-    fireSites.push({ x: b.x, z: b.z, age: 0, life: 3.4 + Math.random() * 1.2, power });
+    fireSites.push({ x: b.x, z: b.z, age: 0, life: 1.8 + Math.random() * 0.8, power: power * 0.6 });
     impact("blast", 13 * Math.min(1.4, power), b.x, b.z);
     shake = Math.max(shake, 0.5 * Math.min(1, power));
     for (const p of propList) blastProp(p, b.x, b.z, power * 1.5);
@@ -2297,7 +2378,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     }
   };
   const stepBlasts = (dt: number) => {
-    for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 1.1) blasts.splice(i, 1); }
+    for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 1.5) blasts.splice(i, 1); }
     for (let i = chain.length - 1; i >= 0; i--) {
       chain[i].t -= dt;
       if (chain[i].t <= 0) {
@@ -2313,9 +2394,9 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const swell = 1 - Math.exp(-t * 9);
       const fade = Math.max(0, 1 - t / 0.9);
       const P = bl.power;
-      pushGlow(bl.x, 0.9 + t * 1.3, bl.z, [1, 0.95, 0.7], P * (1 + 3.2 * swell), 1.0 * Math.max(0, 1 - t / 0.35));
-      pushGlow(bl.x, 1.0 + t * 1.8, bl.z, [1, 0.55, 0.14], P * (2.2 + 5.5 * swell), 0.85 * fade);
-      pushGlow(bl.x, 1.2 + t * 2.4, bl.z, [0.8, 0.22, 0.08], P * (3.5 + 8 * swell), 0.4 * fade * fade);
+      pushGlow(bl.x, 0.9 + t * 1.3, bl.z, [1, 0.95, 0.7], P * (1 + 2.6 * swell), 0.6 * Math.max(0, 1 - t / 0.3));
+      pushGlow(bl.x, 1.0 + t * 1.8, bl.z, [1, 0.55, 0.14], P * (2.2 + 4.2 * swell), 0.4 * fade);
+      pushGlow(bl.x, 1.2 + t * 2.4, bl.z, [0.8, 0.22, 0.08], P * (3.5 + 6 * swell), 0.22 * fade * fade);
     }
   };
   const stepShards = (dt: number) => {
@@ -2382,6 +2463,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (shadow) { if (!s.mesh) renderer.shadowMesh(shardMesh, tmpM); }
       else renderer.draw(s.mesh ?? shardMesh, tmpM, s.mat);
     }
+    if (!shadow) drawFireballs();
   };
 
   // ---- birds: gulls and swallows circling overhead, songbirds that peck about on the ground and flutter off when the buggy comes
@@ -2862,6 +2944,115 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const gemMats = zones.map((q) => mat(q.def.color, { spec: 0.9, shine: 90, emissive: 0.45 }));
   const gemDone = mat("#8ee0a8", { spec: 0.9, shine: 90, emissive: 0.5 });
 
+  // ------------------------------------------------------------------------------------------------ the works exhibits
+  // nine small sculptures, one per project, standing on round plinths around the stage; they turn slowly, bob, and lift when pointed at
+  interface Exhibit { x: number; z: number; color: Vec3; body: GpuMesh; trim: GpuMesh; glow: GpuMesh; bodyM: Material; glowM: Material; label: HTMLElement | null; hover: number; pop: number; face: number }
+  const exhibits: Exhibit[] = [];
+  const plinthMesh = up((() => { const b = new MeshBuilder(); b.add(cylinder(1.55, 1.7, 0.5, 28), TRS(0, 0.25, 0)); b.add(cylinder(1.3, 1.45, 0.2, 28), TRS(0, 0.6, 0)); return b.done()[0]; })());
+  const plinthRingMesh = up(torus(1.42, 0.07, 36, 8));
+  const plinthM = mat("#b9b0a2", { spec: 0.12, shade: 0.25 });
+  const trimM = mat("#e9edf2", { spec: 0.8, shine: 70, shade: 0.2 });
+  const worksList = opts.works ?? [];
+  const rodXY = (b: MeshBuilder, ax: number, ay: number, bx: number, by: number, r: number, z = 0) => {
+    const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
+    b.add(cylinder(r, r, len, 8), TRS((ax + bx) / 2, (ay + by) / 2, z, 0, 0, Math.atan2(-dx, dy)));
+  };
+  type Parts = { body: MeshBuilder; trim: MeshBuilder; glow: MeshBuilder };
+  const SCULPT: ((q: Parts) => void)[] = [
+    // 0 shield with a lock (security)
+    (q) => {
+      q.body.add(roundedBox(1.7, 1.2, 0.38, 0.14, 2), TRS(0, 1.75, 0));
+      q.body.add(cylinder(0.85, 0.06, 1.1, 4 * 6, true), TRS(0, 0.75, 0, 0, 0, 0, 1, 1, 0.22));
+      q.trim.add(torus(0.55, 0.06, 28, 8), TRS(0, 1.55, 0.22, Math.PI / 2));
+      q.glow.add(sphere(0.2, 12, 8), TRS(0, 1.52, 0.26));
+      q.glow.add(roundedBox(0.12, 0.34, 0.1, 0.03, 1), TRS(0, 1.3, 0.26));
+    },
+    // 1 film reel with a play triangle (creative studio)
+    (q) => {
+      q.body.add(torus(0.95, 0.2, 36, 12), TRS(0, 1.7, 0, Math.PI / 2));
+      for (let i = 0; i < 6; i++) { const a = (i / 6) * 6.283; q.trim.add(sphere(0.2, 10, 7), TRS(Math.cos(a) * 0.55, 1.7 + Math.sin(a) * 0.55, 0.0)); }
+      q.trim.add(cylinder(0.2, 0.2, 0.5, 14), TRS(0, 1.7, 0, Math.PI / 2));
+      q.glow.add(cylinder(0.3, 0.3, 0.14, 3), TRS(0.05, 1.7, 0.3, Math.PI / 2, 0, -Math.PI / 2 + 0.52));
+      q.body.add(cylinder(0.07, 0.07, 0.95, 10), TRS(0, 0.7, 0));
+    },
+    // 2 globe on a ring with a little plane (travel)
+    (q) => {
+      q.body.add(sphere(0.88, 24, 16), TRS(0, 1.75, 0));
+      q.trim.add(torus(1.25, 0.06, 40, 8), TRS(0, 1.75, 0, 0.45, 0, 0.3));
+      q.glow.add(roundedBox(0.4, 0.07, 0.16, 0.03, 1), TRS(1.2, 1.95, 0.35, 0, 0.4, 0));
+      q.glow.add(roundedBox(0.12, 0.07, 0.5, 0.03, 1), TRS(1.2, 1.95, 0.35, 0, 0.4, 0));
+      q.trim.add(cylinder(0.07, 0.07, 0.8, 10), TRS(0, 0.7, 0));
+    },
+    // 3 trophy (sport shop)
+    (q) => {
+      q.body.add(cylinder(0.85, 0.3, 1.05, 24), TRS(0, 2.0, 0));
+      q.body.add(cylinder(0.1, 0.1, 0.75, 12), TRS(0, 1.1, 0));
+      q.body.add(roundedBox(0.9, 0.22, 0.9, 0.06, 1), TRS(0, 0.68, 0));
+      q.trim.add(torus(0.42, 0.07, 18, 8), TRS(-0.95, 2.05, 0, 0, Math.PI / 2));
+      q.trim.add(torus(0.42, 0.07, 18, 8), TRS(0.95, 2.05, 0, 0, Math.PI / 2));
+      q.glow.add(sphere(0.34, 14, 10), TRS(0, 2.8, 0));
+    },
+    // 4 radar dish with pulse rings (intelligence)
+    (q) => {
+      q.body.add(cylinder(0.1, 0.18, 1.1, 10), TRS(0, 1.15, 0));
+      q.body.add(cylinder(0.95, 0.2, 0.42, 24), TRS(0.15, 1.95, 0, -0.9, 0, 0));
+      q.trim.add(cylinder(0.04, 0.04, 0.8, 8), TRS(0.15, 2.5, 0.52, -0.9, 0, 0));
+      q.glow.add(sphere(0.12, 10, 8), TRS(0.15, 2.93, 0.97));
+      q.glow.add(torus(0.62, 0.04, 30, 6), TRS(0, 0.62, 0));
+      q.glow.add(torus(0.92, 0.035, 30, 6), TRS(0, 0.62, 0));
+    },
+    // 5 shovel in a mound (digital studio)
+    (q) => {
+      q.body.add(sphere(0.9, 16, 8), TRS(0, 0.62, 0, 0, 0, 0, 1, 0.38, 1));
+      q.trim.add(cylinder(0.06, 0.06, 2.0, 10), TRS(0.1, 1.9, 0, 0, 0, -0.18));
+      q.trim.add(torus(0.22, 0.05, 14, 6), TRS(-0.18, 2.9, 0, 0, 0, -0.18));
+      q.body.add(roundedBox(0.62, 0.8, 0.1, 0.06, 1), TRS(0.31, 1.0, 0, 0, 0, -0.18));
+      q.glow.add(sphere(0.15, 10, 8), TRS(0.31, 1.0, 0.1));
+    },
+    // 6 monitor wall (security operations centre)
+    (q) => {
+      for (const [x, y, w, h, r] of [[-0.95, 1.85, 0.9, 0.7, 0.3], [0, 2.0, 1.1, 0.85, 0], [0.95, 1.85, 0.9, 0.7, -0.3]] as [number, number, number, number, number][]) {
+        q.body.add(roundedBox(w + 0.14, h + 0.14, 0.12, 0.05, 1), TRS(x, y, 0, 0, r, 0));
+        q.glow.add(roundedBox(w, h, 0.06, 0.02, 1), TRS(x + Math.sin(r) * 0.07, y, 0.06 * Math.cos(r), 0, r, 0));
+      }
+      q.trim.add(cylinder(0.08, 0.08, 1.0, 10), TRS(0, 1.1, -0.05));
+    },
+    // 7 neural network (machine learning)
+    (q) => {
+      const L: [number, number][][] = [[[-0.9, 1.5], [-0.9, 2.2]], [[0, 1.2], [0, 1.85], [0, 2.5]], [[0.9, 1.5], [0.9, 2.2]]];
+      for (let l = 0; l < 2; l++) for (const a of L[l]) for (const b of L[l + 1]) rodXY(q.trim, a[0], a[1], b[0], b[1], 0.03);
+      for (const col of L) for (const n of col) q.glow.add(sphere(0.2, 12, 8), TRS(n[0], n[1], 0));
+      q.body.add(cylinder(0.07, 0.07, 0.7, 10), TRS(0, 0.8, 0));
+    },
+    // 8 rocket (the flagship)
+    (q) => {
+      q.body.add(cylinder(0.42, 0.42, 1.7, 20), TRS(0, 1.75, 0));
+      q.trim.add(cylinder(0.02, 0.42, 0.8, 20), TRS(0, 3.0, 0));
+      for (let i = 0; i < 3; i++) { const a = (i / 3) * 6.283; q.trim.add(roundedBox(0.1, 0.7, 0.5, 0.04, 1), TRS(Math.cos(a) * 0.5, 1.2, Math.sin(a) * 0.5, 0, -a, 0)); }
+      q.glow.add(sphere(0.2, 10, 8), TRS(0, 2.1, 0.4));
+      q.glow.add(cylinder(0.3, 0.02, 0.7, 14), TRS(0, 0.55, 0));
+    },
+  ];
+  if (worksSpot) {
+    const N = Math.min(worksList.length, SCULPT.length);
+    const RR = worksSpot.R - 3.4;
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2 - Math.PI / 2;
+      const q: Parts = { body: new MeshBuilder(), trim: new MeshBuilder(), glow: new MeshBuilder() };
+      SCULPT[i](q);
+      const col = hexToVec(worksList[i].color);
+      const ex: Exhibit = {
+        x: worksSpot.x + Math.cos(a) * RR, z: worksSpot.z + Math.sin(a) * RR, color: col,
+        body: up(q.body.done()[0]), trim: up(q.trim.done()[0] ?? q.body.done()[0]), glow: up(q.glow.done()[0]),
+        bodyM: mat(worksList[i].color, { spec: 0.7, shine: 60, shade: 0.28 }),
+        glowM: mat(worksList[i].color, { spec: 0.9, shine: 90, emissive: 0.85 }),
+        label: null, hover: 0, pop: 0, face: Math.atan2(-Math.cos(a), -Math.sin(a)),
+      };
+      exhibits.push(ex);
+      colliders.push({ x: ex.x, z: ex.z, r: 1.45, h: 0.8 });
+    }
+  }
+
   // windmill sails (spin) and tyre marks
   const barB = new MeshBuilder();
   barB.add(roundedBox(0.34, 8.6, 0.14, 0.06, 1));
@@ -2886,7 +3077,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const MAX_MARKS = 150;
   const marksMesh = renderer.createQuadMesh(MAX_MARKS);
   const markPos = new Float32Array(MAX_MARKS * 12);
-  const MAX_GLOWS = 760;
+  const MAX_GLOWS = 1100;
   const glowData = new Float32Array(MAX_GLOWS * 8);
   let glowN = 0;
   const pushGlow = (x: number, y: number, z: number, c: Vec3, size: number, alpha: number) => {
@@ -2921,6 +3112,10 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   });
   const startLabel = mkLabel("START", "aw-label-start");
   const plazaTags = plazaTagDefs.map((t) => ({ ...t, el: mkLabel(t.text, "aw-label-tag") }));
+  exhibits.forEach((e, i) => { e.label = mkLabel(worksList[i].title, "aw-label-work"); e.label.style.setProperty("--c", worksList[i].color); });
+  const worksTitle = worksSpot ? mkLabel("My works · click one", "aw-label-tag") : null;
+  let nearWork = -1;
+  let hoverWork = -1;
 
   // ------------------------------------------------------------------------------------------------ state
   const START = { x: 0, z: 7, h: Math.PI };
@@ -2950,6 +3145,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   let resScale = 1;
   const MIN_SCALE = lite ? 0.6 : 0.45;
   const effDpr = () => Math.max(0.3, Math.min(dprCap, Math.sqrt(PIXEL_BUDGET / Math.max(1, lastW * lastH))) * resScale);
+  const grassFloor = nature ? Math.ceil(nature.grassDraw * (lite ? 0.62 : 0.75)) : 0;
   let ema = 0, warm = 0, cool = 1.5, downs = 0;
   let infoClock = 0;
 
@@ -3047,10 +3243,73 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         const a = Math.random() * 6.28, r = Math.random() * 0.7;
         emitFlame(q.x + Math.cos(a) * r, 0.25, q.z + Math.sin(a) * r, Math.cos(a) * 0.4, 1.4 + Math.random() * 2.2 * burn, Math.sin(a) * 0.4, 0.8 + Math.random() * 0.8 * burn, 0.5 + Math.random() * 0.55);
       }
+      if (Math.random() < dt * 9 * burn) audio.crackle(1 / (1 + Math.hypot(q.x - camX, q.z - camZ) / 14), Math.max(-1, Math.min(1, (q.x - camX) / 30)));
       const fk = 0.75 + 0.25 * Math.sin(time * 14 + q.x);
       pushGlow(q.x, 1.0, q.z, [1, 0.5, 0.16], 4.5 * burn * fk + 1.2, 0.55 * burn);
       if (!calm && Math.random() < dt * 5 * burn) emitSpark(q.x, 0.9, q.z, (Math.random() - 0.5) * 2, 2.5 + Math.random() * 2, (Math.random() - 0.5) * 2, 0.12, [1, 0.7, 0.25], 1.2, 3);
     }
+  };
+  // ---- thunderstorms at night: now and then a jagged white-violet bolt drops from the sky, the whole scene flashes, pink sparks burst where it lands
+  // and the thunder arrives a moment later (sooner and sharper when it is close)
+  interface Bolt { pts: Vec3[]; age: number; life: number; flick: number[] }
+  let bolt: Bolt | null = null;
+  let boltT = 6 + Math.random() * 8;
+  let boltFlash = 0;
+  let thunderShake: { t: number; amp: number } | null = null;
+  const strike = () => {
+    // mostly ahead of the buggy (where the camera looks) so the bolt is seen, sometimes anywhere around
+    const a = Math.random() < 0.8 ? Math.atan2(-Math.cos(camYaw), -Math.sin(camYaw)) + (Math.random() - 0.5) * 1.0 : Math.random() * 6.28, d = 12 + Math.random() * 28;
+    const gx = camX + Math.cos(a) * d, gz = camZ + Math.sin(a) * d;
+    const top = 48 + Math.random() * 10;
+    const N = 13;
+    const pts: Vec3[] = [];
+    let x = gx + (Math.random() - 0.5) * 16, z = gz + (Math.random() - 0.5) * 16;
+    for (let i = 0; i <= N; i++) {
+      const k = i / N;
+      const jit = (1 - k) * 4.2 + 0.5;
+      const tx = i === N ? gx : x + (gx - x) * (1 / (N - i + 1)) + (Math.random() - 0.5) * jit * 2;
+      const tz = i === N ? gz : z + (gz - z) * (1 / (N - i + 1)) + (Math.random() - 0.5) * jit * 2;
+      x = tx; z = tz;
+      pts.push([x, top * (1 - k) + 0.2 * k, z]);
+    }
+    bolt = { pts, age: 0, life: 0.85 + Math.random() * 0.35, flick: [Math.random(), Math.random(), Math.random()] };
+    const dist = Math.hypot(gx - camX, gz - camZ);
+    audio.thunder(1 / (1 + dist / 28), 0.12 + dist / 90, Math.max(-1, Math.min(1, (gx - camX) / 40)));
+    thunderShake = { t: 0.12 + dist / 90, amp: 0.1 + 0.3 / (1 + dist / 22) }; // the ground trembles when the sound arrives, not at the flash
+    for (let i = 0; i < (lite ? 20 : 46); i++) {
+      const aa = Math.random() * 6.28, o = 1 + Math.random() * 5;
+      emitSpark(gx, 0.4, gz, Math.cos(aa) * o, 2 + Math.random() * 6, Math.sin(aa) * o, 0.16, [1, 0.45 + Math.random() * 0.2, 0.95], 0.5 + Math.random() * 0.7, 12);
+    }
+  };
+  const stepLightning = (dt: number) => {
+    if (thunderShake) { thunderShake.t -= dt; if (thunderShake.t <= 0) { if (!calm) shake = Math.max(shake, thunderShake.amp); thunderShake = null; } }
+    if (nightK < 0.55 || calm) { bolt = null; boltFlash = Math.max(0, boltFlash - dt * 4); return; }
+    boltT -= dt;
+    if (boltT <= 0 && !bolt) { boltT = 7 + Math.random() * 15; strike(); }
+    boltFlash = Math.max(0, boltFlash - dt * 3.2);
+    if (!bolt) return;
+    const b = bolt;
+    b.age += dt;
+    if (b.age > b.life) { bolt = null; return; }
+    // a flicker: bright, a gap, bright again, then it fades
+    const t = b.age;
+    const fl = t < 0.09 ? 1 : t < 0.17 ? 0.25 : t < 0.3 ? 1 : Math.max(0, 1 - (t - 0.3) / (b.life - 0.3));
+    boltFlash = Math.max(boltFlash, fl * (t < 0.35 ? 0.9 : 0.25));
+    const P = b.pts;
+    for (let i = 0; i < P.length - 1; i++) {
+      const a0 = P[i], a1 = P[i + 1];
+      const n = Math.max(1, Math.round(Math.hypot(a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2]) / 1.6));
+      for (let j = 0; j < n; j++) {
+        const f = j / n;
+        const x = a0[0] + (a1[0] - a0[0]) * f, y = a0[1] + (a1[1] - a0[1]) * f, z = a0[2] + (a1[2] - a0[2]) * f;
+        const dc = Math.hypot(x - camPos[0], y - camPos[1], z - camPos[2]), ks = 1 + dc / 30; // keep the bolt a readable thickness far away
+        pushGlow(x, y, z, [0.62, 0.42, 1], 3.2 * ks, 0.55 * fl);
+        pushGlow(x, y, z, [1, 0.96, 1], 1.1 * ks, 0.95 * fl);
+      }
+    }
+    const g = P[P.length - 1];
+    pushGlow(g[0], 0.6, g[2], [1, 0.55, 1], 6 * (0.5 + fl), 0.7 * fl);
+    if (t < 0.5 && Math.random() < dt * 40) emitSpark(g[0], 0.4, g[2], (Math.random() - 0.5) * 7, 2 + Math.random() * 5, (Math.random() - 0.5) * 7, 0.14, [1, 0.5, 0.95], 0.6, 12);
   };
   const mixc = (a: Vec3, b: Vec3, t: number): Vec3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
@@ -3067,6 +3326,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const tmpM = mat4();
   const idM = mat4();
   const gemM = mat4();
+  const exM = mat4();
+  const exRot = mat3();
 
   const reset = () => {
     Object.assign(state, newCar(START.x, START.z, START.h));
@@ -3705,6 +3966,46 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       fromTRS(gemM, [q.pos[0], 8.2 + bob, q.pos[1] - 3.7], gemRot, [1, 1, 1]);
       renderer.draw(gemMesh, gemM, visited[i] ? gemDone : gemMats[i]);
     });
+    // works exhibits
+    if (exhibits.length) {
+      nearWork = -1;
+      let nd = 4.2;
+      exhibits.forEach((e, i) => {
+        const d = Math.hypot(e.x - state.x, e.z - state.z);
+        if (d < nd) { nd = d; nearWork = i; }
+        const want = i === hoverWork || i === nearWork ? 1 : 0;
+        e.hover += (want - e.hover) * Math.min(1, dt * 8);
+        if (d > 110) return;
+        // every exhibit has its own idle move (and the same hover lift); a click makes it jump, spin and throw sparks of its colour
+        e.pop = Math.max(0, e.pop - dt * 1.7);
+        const pk = Math.sin(Math.PI * (1 - e.pop)) * (e.pop > 0 ? 1 : 0), ps = (1 - e.pop) * (e.pop > 0 ? 1 : 0);
+        let yaw = e.face, pitch = 0, roll = 0, lift = 0, sc = 1.28 + 0.14 * e.hover + 0.3 * pk;
+        const tt = time + i * 1.7;
+        switch (i) {
+          case 0: yaw += Math.sin(tt * 1.2) * 0.7; sc *= 1 + 0.04 * Math.sin(tt * 3); break; // the shield sways and pulses
+          case 1: roll = tt * 1.6; break; // the reel spins, facing the stage
+          case 2: yaw = tt * 1.3; pitch = 0.12; break; // the globe turns
+          case 3: lift = Math.abs(Math.sin(tt * 2.1)) * 0.3; yaw = tt * 0.5; break; // the trophy bounces
+          case 4: yaw = e.face + Math.sin(tt * 0.9) * 1.3; break; // the dish sweeps
+          case 5: pitch = Math.sin(tt * 2.4) * 0.16; yaw = e.face + 0.5; break; // the shovel digs
+          case 6: yaw += Math.sin(tt * 0.7) * 0.18; sc *= 1 + 0.025 * Math.sin(tt * 9); break; // the screens flicker
+          case 7: yaw = tt * 0.55; lift = Math.sin(tt * 1.4) * 0.12; break; // the network drifts
+          default: lift = Math.sin(tt * 1.3) * 0.1 + 0.45 * pk * pk; roll = Math.sin(tt * 30) * (0.015 + 0.05 * pk); break; // the rocket idles, then lifts off
+        }
+        yaw += ps * 6.283 * (i % 2 ? 1 : -1);
+        if (e.pop > 0.85 && !calm) for (let k = 0; k < 3; k++) { const aa = Math.random() * 6.28; emitSpark(e.x, 2.2 + 0.7 * pk, e.z, Math.cos(aa) * 3, 3 + Math.random() * 3, Math.sin(aa) * 3, 0.16, e.color, 0.9, 5); }
+        rotEuler(exRot, pitch, yaw, roll);
+        fromTRS(exM, [e.x, 0.7 + Math.sin(time * 1.6 + i) * 0.04 + 0.1 * e.hover + lift + 0.5 * pk, e.z], exRot, [sc, sc, sc]);
+        renderer.draw(e.body, exM, e.bodyM);
+        renderer.draw(e.trim, exM, trimM);
+        renderer.draw(e.glow, exM, e.glowM);
+        rotEuler(exRot, 0, 0, 0);
+        fromTRS(exM, [e.x, 0, e.z], exRot, [1, 1, 1]);
+        renderer.draw(plinthMesh, exM, plinthM);
+        fromTRS(exM, [e.x, 0.52, e.z], exRot, [1, 1, 1]);
+        renderer.draw(plinthRingMesh, exM, e.glowM);
+      });
+    }
 
     // 5) the buggy + driver
     for (const p of car) renderer.draw(p.mesh, carM, p.mat);
@@ -3762,6 +4063,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     for (const f of fires) {
       if (Math.abs(f[0] - camX) > 40 || Math.abs(f[2] - camZ) > 32) continue;
       const fk = 0.78 + 0.22 * Math.sin(time * 13 + f[0]) * Math.sin(time * 7.3 + f[2]);
+      if (Math.random() < dt * 5) audio.crackle(0.9 / (1 + Math.hypot(f[0] - camX, f[2] - camZ) / 10), Math.max(-1, Math.min(1, (f[0] - camX) / 24)));
       pushGlow(f[0], f[1] + 0.2, f[2], [1, 0.5, 0.18], 2.2 * fk, 0.8);
       pushGlow(f[0], f[1] + 0.7, f[2], [1, 0.78, 0.3], 1.0 * fk, 0.9);
       // the fire itself: a ring of tongues round a tall central one
@@ -3777,6 +4079,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (!calm && Math.random() < dt * 9) emitSpark(f[0] + (Math.random() - 0.5) * 0.4, f[1] + 0.8, f[2] + (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 0.8 + (nature ? nature.wind[0] : 0) * 0.8, 1.6 + Math.random(), (Math.random() - 0.5) * 0.8, 0.14, [1, 0.6, 0.2], 1.1, -0.5);
     }
     stepFlames(dt);
+    stepLightning(dt);
     // sparks: confetti, boost flames, impact stars, horn notes
     for (let i = sparks.length - 1; i >= 0; i--) {
       const sp = sparks[i];
@@ -3833,6 +4136,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     zones.forEach((q, i) => place3(zoneLabels[i], q.pos[0], 5.9, q.pos[1] - 3.7, 46));
     place3(startLabel, 0, 0.3, 0, 40);
     for (const t of plazaTags) place3(t.el, t.x, t.y, t.z, 30);
+    exhibits.forEach((e, i) => {
+      const el = e.label!;
+      const near = i === nearWork;
+      if (el.classList.contains("is-near") !== near) el.classList.toggle("is-near", near);
+      place3(el, e.x, 4.9, e.z, 21);
+    });
+    if (worksTitle && worksSpot) place3(worksTitle, worksSpot.x, 6.2, worksSpot.z, 40);
   };
 
   const lastLabel = new Map<HTMLElement, [number, number]>();
@@ -3987,7 +4297,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         A.groundBounce[i] = KNOW.gb[i]; A.fogCol[i] = KNOW.fogCol[i];
       }
       A.fog = KNOW.fog;
-      A.exposure = KNOW.exp;
+      A.exposure = KNOW.exp * (1 + 0.9 * boltFlash);
+      if (boltFlash > 0.02) for (let i = 0; i < 3; i++) { A.skyUp[i] += boltFlash * [0.16, 0.12, 0.34][i]; A.skyHor[i] += boltFlash * [0.16, 0.12, 0.3][i]; }
       A.moon = MOON;
       // the light comes from the sun until the sky is dark, then from the moon
       const mk = clamp((e - 0.3) / 0.6, 0, 1), el = mk * mk * (3 - 2 * mk);
@@ -4109,11 +4420,11 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     if (warm > 45 && cool <= 0 && ema > 0.0215) {
       const f = Math.max(0.75, Math.min(0.93, 0.0175 / ema));
       downs++;
-      if (nature && downs % 2 === 0 && nature.grassDraw > (lite ? 1 : 2)) nature.grassDraw--;
-      else if (resScale > MIN_SCALE) {
+      if (resScale > MIN_SCALE) {
         resScale = Math.max(MIN_SCALE, resScale * f);
         renderer.setSize(lastW, lastH, effDpr());
-      } else if (nature && nature.grassDraw > 1) nature.grassDraw--;
+        if (nature && downs % 3 === 0 && nature.grassDraw > grassFloor) nature.grassDraw--;
+      } else if (nature && nature.grassDraw > grassFloor) nature.grassDraw--;
       cool = 1.2;
       ema = 0;
       warm = 30;
@@ -4254,6 +4565,29 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     },
     setMuted(m) { audio.setMuted(m); },
     unlockAudio,
+    pickWork(x, y, open) {
+      let best = -1, bd = 1e9;
+      exhibits.forEach((e, i) => {
+        if (Math.hypot(e.x - state.x, e.z - state.z) > 120) return;
+        const p = renderer.project([e.x, 2.3, e.z]);
+        // an exhibit is about 3 m tall: its on-screen size falls with distance
+        const dd = Math.hypot(e.x - camPos[0], 2.3 - camPos[1], e.z - camPos[2]);
+        const rad = Math.max(34, 4 * (renderer.proj[5] * 0.5 * lastH) / Math.max(1, dd));
+        const d = Math.hypot(p[0] - x, p[1] - y);
+        if (d < rad && d < bd) { bd = d; best = i; }
+      });
+      hoverWork = open ? hoverWork : best;
+      if (open && best >= 0) { audio.chime(best + 2); exhibits[best].pop = 1; window.setTimeout(() => opts.onWork?.(best), 420); }
+      return best;
+    },
+    openNearWork() {
+      if (nearWork < 0) return false;
+      const k = nearWork;
+      audio.chime(k + 2);
+      exhibits[k].pop = 1;
+      window.setTimeout(() => opts.onWork?.(k), 420);
+      return true;
+    },
     setTheme(index) { theme = buildTheme(THEMES[((index % THEMES.length) + THEMES.length) % THEMES.length]); },
     dispose() {
       disposed = true;

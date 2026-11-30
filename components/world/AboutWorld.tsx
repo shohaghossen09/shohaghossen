@@ -8,6 +8,8 @@ import { ArrowUp, Close, MapPin, Moon, Phone, RotateCcw, Sun, Volume, VolumeX } 
 import { MapView } from "./MapView";
 import { Navbar } from "@/components/Navbar";
 import { ContactModal } from "@/components/modals/ContactModal";
+import { ProjectModal } from "@/components/modals/ProjectModal";
+import { ALL_PROJECTS } from "@/data/projectsData";
 import { PERSONAL_INFO, PROCESS_STEPS, PROJECTS, SERVICES } from "@/data/portfolioData";
 import type { WorldFrameInfo, WorldInstance } from "./engine/world";
 
@@ -174,6 +176,19 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
   const [intro, setIntro] = useState(true);
   const [touch, setTouch] = useState(false);
   const [contactOpen, setContactOpen] = useState(false);
+  const [workIdx, setWorkIdx] = useState<number | null>(null);
+  const [keysGone, setKeysGone] = useState(false);
+  // the key card is only a first-visit hint: it fades away a few seconds after the visitor starts driving
+  useEffect(() => {
+    let t = 0;
+    const go = (e: KeyboardEvent) => {
+      if (!/^(w|a|s|d|arrowup|arrowdown|arrowleft|arrowright)$/i.test(e.key)) return;
+      window.removeEventListener("keydown", go);
+      t = window.setTimeout(() => setKeysGone(true), 5000);
+    };
+    window.addEventListener("keydown", go);
+    return () => { window.removeEventListener("keydown", go); window.clearTimeout(t); };
+  }, []);
   const [muted, setMuted] = useState(false);
   const [soundHint, setSoundHint] = useState(true);
   const [mapOpen, setMapOpen] = useState(false);
@@ -212,6 +227,11 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
     }
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      if (k === "enter" && !e.repeat) {
+        const t = e.target as HTMLElement | null;
+        if (!t || (t.tagName !== "BUTTON" && t.tagName !== "A" && t.tagName !== "INPUT" && t.tagName !== "TEXTAREA")) instRef.current?.openNearWork();
+        return;
+      }
       if ((k !== "m" && k !== "n") || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
@@ -275,6 +295,8 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
           labels,
           modelUrl: MODEL_URL,
           boards: buildBoards(),
+          works: ALL_PROJECTS.map((p) => ({ title: p.title.replace(/\s*⚡/, ""), color: p.color })),
+          onWork: (i: number | null) => setWorkIdx(i),
           themeIndex: theme,
           reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
           muted: mutedRef.current,
@@ -383,7 +405,20 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
         <p>{PERSONAL_INFO.aboutBio}</p>
       </div>
 
-      <canvas ref={canvasRef} className="aw-canvas" aria-label="Interactive 3D world: drive SHOBOT's buggy around the stations" role="img" />
+      <canvas
+        ref={canvasRef}
+        className="aw-canvas"
+        onPointerMove={(e: React.PointerEvent<HTMLCanvasElement>) => {
+          if (e.pointerType !== "mouse") return;
+          const r = e.currentTarget.getBoundingClientRect();
+          const i = instRef.current?.pickWork(e.clientX - r.left, e.clientY - r.top) ?? -1;
+          e.currentTarget.style.cursor = i >= 0 ? "pointer" : "";
+        }}
+        onClick={(e: React.MouseEvent<HTMLCanvasElement>) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          instRef.current?.pickWork(e.clientX - r.left, e.clientY - r.top, true);
+        }}
+        aria-label="Interactive 3D world: drive SHOBOT's buggy around the stations" role="img" />
       <div ref={labelsRef} className="aw-labels" aria-hidden="true" />
       <div ref={vigRef} className="aw-vig" aria-hidden="true" />
 
@@ -463,7 +498,7 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
       </div>
 
       {!touch && (
-        <div className="aw-keys" aria-hidden="true">
+        <div className={"aw-keys" + (keysGone ? " is-gone" : "")} aria-hidden="true">
           <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive</span>
           <span><kbd>Space</kbd> jump</span>
           <span><kbd>Shift</kbd> boost</span>
@@ -533,6 +568,7 @@ export function AboutWorld({ onFail }: { onFail: (reason?: string) => void }) {
       <MapView getPose={getPose} visited={visited} zone={zone} open={mapOpen} onOpen={openMap} onClose={closeMap} onGo={goStation} getFeatures={getFeatures} />
 
       <ContactModal isOpen={contactOpen} onClose={() => setContactOpen(false)} />
+      <ProjectModal project={workIdx !== null ? ALL_PROJECTS[workIdx] ?? null : null} onClose={() => setWorkIdx(null)} />
     </div>
   );
 }
@@ -550,6 +586,10 @@ const CSS = `
 .aw-label.is-visited::after{content:"✓";color:#2f9e63;font-size:12px;margin-left:2px}
 .aw-label-tag{background:#fff7e6;border-color:#ffd9a0;padding:5px 11px;color:#7a3f12;letter-spacing:.08em;animation:aw-bob 2.6s ease-in-out infinite}
 .aw-label-tag::before{display:none}
+.aw-label-work{--c:#6366f1;padding:5px 11px 5px 6px;max-width:190px;white-space:nowrap}
+.aw-label-work::before{content:"";width:9px;height:9px;margin-left:3px;background:var(--c)}
+.aw-label-work.is-near{background:#1c1917;color:#fff;border-color:#1c1917}
+.aw-label-work.is-near::after{content:"Enter ⏎";margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--c);color:#fff;font-size:10px}
 @keyframes aw-bob{0%,100%{margin-top:0}50%{margin-top:-4px}}
 .aw-label-start{background:#1c1917;color:#fff;border-color:#1c1917;padding:5px 11px}
 .aw-label-start::before{display:none}
@@ -594,7 +634,9 @@ const CSS = `
 .aw-root[data-dark="1"] .aw-progress,.aw-root[data-dark="1"] .aw-actions button,.aw-root[data-dark="1"] .aw-clock,.aw-root[data-dark="1"] .aw-stars,.aw-root[data-dark="1"] .aw-compass,.aw-root[data-dark="1"] .aw-keys,.aw-root[data-dark="1"] .aw-intro{background:rgba(18,22,44,.72);border-color:rgba(160,180,255,.25);color:#e5e9ff;box-shadow:0 6px 18px rgba(0,0,10,.4)}
 .aw-root[data-dark="1"] .aw-count,.aw-root[data-dark="1"] .aw-intro b{color:#e5e9ff}
 .aw-root[data-dark="1"] .aw-intro{color:#c7cdf5}
-.aw-root[data-dark="1"] .aw-keys kbd{background:#242a52;border-color:#3a4280;color:#e5e9ff}
+.aw-root[data-dark="1"] .aw-keys{transition:opacity .8s ease,transform .8s ease}
+.aw-keys.is-gone{opacity:0;transform:translateY(12px);pointer-events:none}
+.aw-keys kbd{background:#242a52;border-color:#3a4280;color:#e5e9ff}
 .aw-mini{position:absolute;left:16px;top:84px;z-index:3;width:168px;height:168px;padding:0;border:3px solid #fff;border-radius:22px;overflow:hidden;background:#bfe8f7;box-shadow:0 10px 28px rgba(60,40,20,.28);cursor:pointer;transition:transform .2s}
 .aw-mini[hidden]{display:none}
 .aw-mini:hover{transform:scale(1.04)}

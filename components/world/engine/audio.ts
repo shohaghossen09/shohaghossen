@@ -57,6 +57,10 @@ export interface WorldAudio {
   chirp(kind: number, pan?: number, near?: number): void;
   /** a frog's croak (a quick rattle of pulses, then a lower one), placed in the stereo field */
   croak(pan?: number, near?: number): void;
+  /** a thunderclap: near 0..1 (1 = right overhead: a sharp crack then a long roll), delay in seconds (the flash is seen first) */
+  thunder(near?: number, delay?: number, pan?: number): void;
+  /** the pop and crackle of a fire; near 0..1, called a few times a second while something burns */
+  crackle(near?: number, pan?: number): void;
   dispose(): void;
 }
 
@@ -90,6 +94,7 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
   let sfxBus!: GainNode;
   let lastChirp = 0;
   let lastCroak = 0;
+  let lastCrackle = 0;
   let cricketT = 0;
   let noiseBuf!: AudioBuffer;
   let engA!: OscillatorNode;
@@ -814,6 +819,55 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
       if (t - lastChirp < 0.12) return;
       lastChirp = t;
       birdCall(kind, t, pan, near);
+    },
+    thunder(near = 0.6, delay = 0, pan = 0) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime + Math.max(0, delay);
+      const v = 0.35 + 0.65 * Math.max(0, Math.min(1, near));
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      let out: AudioNode = bus;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        out = pn;
+      }
+      out.connect(sfxBus);
+      // the crack (only when it is close), then the roll: several low rumbles that swell and die one after another
+      if (near > 0.45) {
+        noise(bus, t, 0.5 * v, 0.07, "bandpass", 2200, 0.5);
+        noise(bus, t + 0.01, 0.4 * v, 0.35, "lowpass", 1800);
+      }
+      tone(bus, "sine", 62, t, 0.7 * v, 0.02, 1.8, 0, 30);
+      noise(bus, t, 0.55 * v, 1.4, "lowpass", 300);
+      const n = 5 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) {
+        const dt = 0.25 + i * (0.4 + rnd() * 0.3);
+        noise(bus, t + dt, (0.4 - i * 0.03) * v, 1.3 + rnd() * 1.4, "lowpass", 140 + rnd() * 160, 0.9);
+        tone(bus, "sine", 48 + rnd() * 24, t + dt, 0.3 * v, 0.1, 1.2 + rnd(), 0, 28);
+      }
+    },
+    crackle(near = 1, pan = 0) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      if (t - lastCrackle < 0.045) return;
+      lastCrackle = t;
+      const v = Math.max(0.05, Math.min(1, near));
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      let out: AudioNode = bus;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        out = pn;
+      }
+      out.connect(sfxBus);
+      // a dry snap, sometimes a small burst of them, and a low flutter of the flames under it
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let i = 0; i < n; i++) noise(bus, t + i * (0.012 + rnd() * 0.03), (0.07 + rnd() * 0.09) * v, 0.018 + rnd() * 0.03, "bandpass", 1800 + rnd() * 3200, 1.2);
+      if (rnd() < 0.4) noise(bus, t, 0.05 * v, 0.22, "lowpass", 380 + rnd() * 240);
     },
     croak(pan = 0, near = 1) {
       if (!ctx || muted || ctx.state !== "running") return;

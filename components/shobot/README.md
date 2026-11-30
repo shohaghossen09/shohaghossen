@@ -211,3 +211,19 @@ Measured with a software renderer (relative frame cost): grass ~45%, surface sha
 - **Flames**: tongues of fire (hot core, orange body, red tip, then smoke) for every camp fire, and a fireball plus a fire that keeps burning for a few seconds after each drum blast.
 - **Birds**: eight voices (songbird, gull, warbler, cuckoo, crow, woodpecker, sparrow, dove, robin) and a call every 1.5 - 6 s from a random side.
 - **Phones**: render density up to 2.0 (budget 1.35 M pixels, floor 0.6) instead of 1.0, 384 px shadow map. The frame-time controller still trims it on slow phones.
+
+## Round 14: fireball blasts, brick name, thunder, rollback fix, denser meadow
+- **Blast** is now a fireball like the reference clip: a yellow ball that swells, boils with spinning orange lava lumps, then cools to a dark crust and shrinks; fewer, darker debris shards and a shorter after-fire.
+- **Name in bricks**: SHOHAG / HOSSEN are chunky square-ended brick letters (bigger, heavier physics props) standing on a paved stone pad about 14 u from the start. The pad is searched at build time, claimed so trees and the river avoid it, and the meadow is cleared on it.
+- **Thunder at night**: now and then a jagged violet-white bolt drops in front of the camera, the sky and scene flash, pink sparks burst where it lands, and the thunder (crack + low rumble) arrives later the farther it is (`audio.thunder`). Off with reduced motion.
+- **Car rolling backwards after a hit (root cause)**: engine braking pushed the car backwards whenever it was already moving backwards, so it accelerated away from the wall with no input. It now always opposes the direction of travel. Separation push-out also reduced (0.9 -> 0.4).
+- **Meadow**: three layers with more tufts and wider windows (about 150 u for the far blades) so no bare patches show; phones drop layers first when the frame time needs it.
+
+## Round 15: works gallery, thunder shake, fire sound, wider meadow, cleaner scene
+- **Works gallery**: `/about` has a round stone stage (found at build time on open ground, about 30 u from the start) with nine small sculptures on glowing plinths, one per entry of `ALL_PROJECTS` (shield, film reel, globe, trophy, radar, shovel, monitor wall, neural net, rocket). They turn and bob. Click / tap one (pointer shows a hand on hover), or park next to it and press Enter, to open the normal `ProjectModal`. Engine API: `works` + `onWork` options, `pickWork(x, y, open?)`, `openNearWork()`. Colour comes from each project's `color`; the exhibit order follows `ALL_PROJECTS`.
+- **Thunder**: the camera also shakes a little when the thunder arrives (after the flash, stronger when close; not with reduced motion).
+- **Fire sound**: `audio.crackle()` pops and flutters for campfires and blast fires; plank knocks, blasts, bricks, splashes, birds and thunder were already there.
+- **Meadow**: a fourth grass layer (about 100 u) and a wider far layer (about 155 u); phones no longer start with a thinned meadow. When frames get slow the game now lowers the resolution first and trims grass only down to a floor (75% of the chunks, 62% on phones).
+- **Cleaner scene**: no scattered mushrooms or loose pumpkins, far fewer loose hay bales; the key card fades five seconds after the first drive key.
+- **Bridges (round 15b)**: the flat deck now runs `hw + 3.2` m past each bank (plaza bridge `hw + 3.0`) so both ends land on the road / solid ground; drive test on all four bridges: no airborne frames, no falls.
+- **Exhibits (round 15b)**: every exhibit has its own idle motion (shield sways, reel spins, globe turns, trophy bounces, radar sweeps, shovel digs, screens flicker, network drifts, rocket hums); a click makes it jump, spin and throw sparks of its colour, then the project opens after ~0.4 s.
