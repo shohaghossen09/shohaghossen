@@ -49,7 +49,7 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
       style={{ opacity }}
     >
       {/* Mobile Layout: Active Service Drawer */}
-      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto w-full max-w-md mx-auto">
+      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto rv-rise w-full max-w-md mx-auto">
         <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           {SERVICES.map((svc) => (
             <button
@@ -99,13 +99,13 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
       {/* Desktop Layout: Flanking Columns with 100% Unobstructed Center Corridor */}
       <div className="hidden lg:flex w-full items-center justify-between gap-6">
         {/* Left Flank: Header + Services 01-03 */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto rv-left">
           {/* Section Header sitting cleanly on the left */}
           <div className="mb-1">
 
             <h2 className="text-xl xl:text-3xl font-extrabold tracking-tight text-stone-950 uppercase leading-tight">
               WHAT I DO TO MOVE YOUR
-              <span className="block text-amber-800 italic font-serif lowercase text-xl xl:text-2xl">
+              <span className="block text-amber-800 italic font-serif lowercase ink-flow text-xl xl:text-2xl">
                 business forward.
               </span>
             </h2>
@@ -171,7 +171,7 @@ export const ServicesSection: React.FC<ServicesSectionProps> = ({
         </div>
 
         {/* Right Flank: Services 04-06 + Custom Scope CTA */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto items-end">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto items-end rv-right">
           {rightServices.map((svc) => {
             const IconComp = ICONS[svc.icon as keyof typeof ICONS] || Palette;
             const isActive = activeServiceId === svc.id;

@@ -26,7 +26,7 @@ export const FooterSection: React.FC<FooterSectionProps> = ({
       className="fixed inset-0 pointer-events-none flex flex-col justify-end px-4 sm:px-8 md:px-16 pb-16 pt-10 z-30 transition-opacity duration-300"
       style={{ opacity }}
     >
-      <div className="max-w-7xl w-full mx-auto glass-card p-5 sm:p-7 rounded-3xl border border-white/80 shadow-2xl pointer-events-auto backdrop-blur-xl">
+      <div className="max-w-7xl w-full mx-auto glass-card p-5 sm:p-7 rounded-3xl border border-white/80 shadow-2xl pointer-events-auto backdrop-blur-xl rv-pop">
         <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-4 border-b border-stone-200/70">
           <div>
             <div className="flex items-center gap-2.5 mb-1">

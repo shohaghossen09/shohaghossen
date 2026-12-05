@@ -33,7 +33,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
     >
       <div className="w-full flex flex-col lg:flex-row items-center justify-between gap-6">
         {/* Left Flank: Pure Editorial Floating Typography (Card Background Completely Removed) */}
-        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center pointer-events-auto bg-transparent border-none shadow-none p-0">
+        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center rv-left pointer-events-auto bg-transparent border-none shadow-none p-0">
           {/* Primary Editorial Headline */}
           <h1 className="text-2xl sm:text-4xl lg:text-5xl xl:text-[54px] font-extrabold tracking-tight text-stone-950 uppercase leading-[1.06] mb-2 sm:mb-4">
             CRAFTING DIGITAL EXPERIENCES
@@ -43,7 +43,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             <span className="block text-stone-900 mt-0.5 sm:mt-1">
               STAND OUT, SCALE
             </span>
-            <span className="block text-amber-900 italic font-serif lowercase text-3xl sm:text-4xl xl:text-5xl">
+            <span className="block text-amber-900 italic font-serif lowercase ink-flow text-3xl sm:text-4xl xl:text-5xl">
               &amp; succeed.
             </span>
           </h1>
@@ -57,7 +57,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
           <div className="flex flex-wrap items-center gap-3 mb-4 lg:mb-0">
             <button
               onClick={onViewWork}
-              className="flex items-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-full bg-stone-950 text-stone-50 hover:bg-stone-800 text-xs font-semibold tracking-wider transition-all duration-300 shadow-xl hover:shadow-2xl cursor-pointer group"
+              className="flex items-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-full bg-stone-950 text-stone-50 hover:bg-stone-800 text-xs font-semibold tracking-wider transition-all duration-300 shadow-xl hover:shadow-2xl cursor-pointer group btn-shine"
             >
               <span>VIEW MY WORK</span>
               <ArrowDown className="w-3.5 h-3.5 group-hover:translate-y-0.5 transition-transform" />
@@ -65,7 +65,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
             <button
               onClick={onOpenContact}
-              className="flex items-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 rounded-full glass-card bg-white/70 hover:bg-white text-stone-950 text-xs font-bold tracking-wider transition-all duration-300 border border-white/90 shadow-md cursor-pointer"
+              className="flex items-center gap-2 px-4 sm:px-5 py-2.5 sm:py-3 rounded-full glass-card bg-white/70 hover:bg-white text-stone-950 text-xs font-bold tracking-wider transition-all duration-300 border border-white/90 shadow-md cursor-pointer btn-shine"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-600" />
               <span>LET&apos;S TALK</span>
@@ -94,7 +94,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         </div>
 
         {/* Right Flank: Ultra-Attractive Credibility & Social Proof Cards (Desktop) */}
-        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3 items-end pointer-events-auto">
+        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3 items-end pointer-events-auto rv-right">
           {/* Card 1: 5.0 Star Rating & Top Rated Badge with Shimmer Glow & Clickable Feedback Trigger */}
           <div
             onClick={onOpenFeedback}

@@ -418,11 +418,19 @@ export function stepCar(c: CarState, inp: CarInput, dt: number, T: Terrain, grip
       c.heaveV -= impact * 0.5;
       c.pitchV += (c.pitch < 0 ? 1 : -1) * impact * 0.05;
     }
-    c.vy = Math.max(0, (gy - prevGy) / dt);
+    // (the launch speed is what the slope under the wheels gives, never more: a sudden step in the ground, a respawn or a frame hiccup must not fire the buggy into the sky)
+    c.vy = clamp((gy - prevGy) / Math.max(dt, 1e-3), 0, 2 + 0.95 * c.speed);
     c.grounded = true;
   } else if (c.y > gy + 0.06) c.grounded = false;
   // ground following: when the ground drops away faster than gravity pulls, the car comes off the ramp
   if (c.grounded && c.y > gy + 0.02) c.grounded = false;
+  // a sturdy ride: a bank, a slope or the end of a bridge ramp does not throw the buggy into the air. Only a real jump (Space, or a steep
+  // crest taken fast) leaves the ground; otherwise the wheels follow the terrain down and the car stays planted.
+  if (!c.grounded && c.vy < 0.9 && c.y < gy + 0.32 + 0.022 * c.speed) {
+    c.y = gy;
+    c.vy = clamp((gy - prevGy) / Math.max(dt, 1e-3), -1, 1.5);
+    c.grounded = true;
+  }
   // a pond basin is a smooth dip, not a ledge: the wheels follow it down and back up
   if ((gy < -0.01 || prevGy < -0.01) && c.y < gy + 0.45 && c.vy < 0.6) {
     c.vy = 0;
@@ -430,14 +438,21 @@ export function stepCar(c: CarState, inp: CarInput, dt: number, T: Terrain, grip
     c.grounded = true;
   }
 
+  // a safety net: whatever happens (a respawn, a bad frame), the buggy never ends up far above the ground, below it, or with broken numbers
+  if (!Number.isFinite(c.x + c.z + c.y + c.vy + c.vx + c.vz + c.h)) {
+    c.x = 0; c.z = 0; c.y = T.at(0, 0); c.vx = c.vz = c.vy = c.w = 0; c.pitch = c.roll = c.pitchV = c.rollV = 0;
+  }
+  if (c.y > gy + 26) { c.y = gy + 26; if (c.vy > 0) c.vy = 0; }
+  if (c.y < gy - 0.2 && c.vy < 0) { c.y = gy; c.vy = 0; }
+
   // ---- suspension / body attitude -----------------------------------------------------------------------------
   let pitchT: number, rollT: number;
   if (c.grounded) {
     pitchT = -Math.atan2(gFront - gRear, L) - c.ax * 0.0031;
-    rollT = Math.atan2(gLeft - gRight, 2.4) * -1 + c.ay * 0.0038;
+    rollT = Math.atan2(gLeft - gRight, 2.4) + c.ay * 0.0038; // (the body leans WITH the ground: the side on higher ground rides higher)
   } else {
     const sp = Math.max(8, Math.abs(vf));
-    pitchT = -clamp(c.vy / sp, -0.9, 0.9) * 0.8;
+    pitchT = -clamp(c.vy / sp, -0.9, 0.9) * 0.45;
     rollT = 0;
   }
   c.pitchV += (-95 * (c.pitch - pitchT) - 11 * c.pitchV) * dt;
@@ -524,7 +539,7 @@ export const PROP_DEFS: Record<PropKind, PropDef> = {
   ball: { kind: "ball", r: 0.85, half: [0.85, 0.85, 0.85], mass: 0.8, restitution: 0.62, mu: 0.0, upW: 1, arm: 0, lift: 0.18 },
   pin: { kind: "pin", r: 0.46, half: [0.44, 1.1, 0.44], mass: 0.5, restitution: 0.4, mu: 0.45, upW: 0.55, arm: 1.2, lift: 0.3 },
   /** a big standing letter: a tall slab that tips over and lies on its flat face */
-  letter: { kind: "letter", r: 0.78, half: [0.68, 0.98, 0.39], mass: 2.4, restitution: 0.12, mu: 0.9, upW: 0.82, arm: 2.4, lift: 0.16 },
+  letter: { kind: "letter", r: 0.9, half: [0.75, 1.15, 0.55], mass: 3.6, restitution: 0.12, mu: 0.9, upW: 0.82, arm: 2.4, lift: 0.16 },
   /** a slim iron lamp-post: topples over like a skittle and lies on its side */
   lamp: { kind: "lamp", r: 0.42, half: [0.25, 2.05, 0.25], mass: 3.0, restitution: 0.2, mu: 0.6, upW: 0.5, arm: 1.8, lift: 0.14 },
   /** a park bench: sits on its feet, can be shoved about and flipped */

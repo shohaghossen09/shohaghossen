@@ -1,5 +1,6 @@
 "use client";
 
+import { isPortraitView } from "@/components/viewMode";
 import React, { useEffect, useRef, useState, useCallback } from "react";
 
 interface CharacterStageProps {
@@ -10,6 +11,18 @@ interface CharacterStageProps {
 
 const TOTAL_FRAMES = 180;
 const DURATION_SECONDS = 16.0;
+
+// "Built to make an impact": the colourful card wall (WorkSection, z-20) slides round BEHIND him, so for those frames a transparent
+// cut-out of the character is drawn on a second canvas above the cards, with exactly the same geometry as the picture beneath
+const CUT_FIRST = 80;
+const CUT_LAST = 124;
+function formatCutUrl(index: number): string {
+  return `/character_cutouts/frame_${String(index).padStart(3, "0")}.webp`;
+}
+/** 1 while the card wall can be on screen (the cut-out sits exactly on the picture beneath, so it is invisible without cards) */
+function cutAlpha(p: number): number {
+  return p >= 0.465 && p <= 0.69 ? 1 : 0;
+}
 
 function formatFrameUrl(index: number): string {
   const pad = String(index).padStart(3, "0");
@@ -55,6 +68,9 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
   reducedMotion = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const cutCanvasRef = useRef<HTMLCanvasElement>(null);
+  const cutsRef = useRef<(HTMLImageElement | null)[]>([]);
+  const cutKeyRef = useRef<string>("");
   const imagesRef = useRef<(HTMLImageElement | null)[]>([]);
   const loadedMapRef = useRef<boolean[]>([]);
   const isMountedRef = useRef<boolean>(true);
@@ -89,6 +105,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
 
     // Retrieve requested frame, or fallback to the nearest available loaded frame
     let img: HTMLImageElement | null = null;
+    let shownIdx = frameIdx;
     if (loadedMapRef.current[frameIdx] && imagesRef.current[frameIdx]) {
       img = imagesRef.current[frameIdx];
     } else {
@@ -106,6 +123,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
       }
       if (bestIdx >= 0) {
         img = imagesRef.current[bestIdx];
+        shownIdx = bestIdx;
       }
     }
 
@@ -116,7 +134,8 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
 
-    const portrait = cw / ch < 0.8;
+    const portrait = isPortraitView(cw, ch);
+    let gx = 0, gy = 0, gw = 0, gh = 0; // where the frame was drawn
     if (portrait) {
       // phones held upright: the frame is wide, so covering the screen would blow the character up and crop him. Instead the picture
       // is shown at a size where he fits, up in the top part of the screen (the headline sits under him), and the plain studio wall
@@ -146,6 +165,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
       ctx.fillStyle = `rgb(${mr},${mg},${mb})`;
       ctx.fillRect(0, dy + dh - 1, cw, ch - dy - dh + 1);
       ctx.drawImage(img, dx, dy, dw, dh);
+      gx = dx; gy = dy; gw = dw; gh = dh;
       const at = (y: number) => {
         const k = Math.max(0, Math.min(1, (y - 0) / (dy + dh)));
         return [tr + (mr - tr) * k, tg + (mg - tg) * k, tb + (mb - tb) * k].map(Math.round);
@@ -172,6 +192,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
       const dy = (ch - dh) / 2;
       // Draw background character frame
       ctx.drawImage(img, dx, dy, dw, dh);
+      gx = dx; gy = dy; gw = dw; gh = dh;
     }
 
     // Draw integrated ambient dust particles in the same render pass
@@ -192,6 +213,31 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
         ctx.fill();
+      }
+    }
+
+    // the cut-out of him, above the card wall
+    const cc = cutCanvasRef.current;
+    if (cc) {
+      const a = cutAlpha(currentProgressRef.current);
+      const cut = a > 0.01 && shownIdx >= CUT_FIRST && shownIdx <= CUT_LAST ? cutsRef.current[shownIdx] : null;
+      const ok = !!cut && cut.complete && cut.naturalWidth > 0;
+      const key = ok ? `${shownIdx}|${a.toFixed(3)}|${cw}x${ch}|${portrait ? 1 : 0}` : "";
+      if (key !== cutKeyRef.current) {
+        cutKeyRef.current = key;
+        if (cc.width !== cw || cc.height !== ch) {
+          cc.width = cw;
+          cc.height = ch;
+        }
+        const c2 = cc.getContext("2d");
+        if (c2) {
+          c2.clearRect(0, 0, cc.width, cc.height);
+          if (ok && cut) {
+            c2.globalAlpha = Math.min(1, a);
+            c2.drawImage(cut, gx, gy, gw, gh);
+            c2.globalAlpha = 1;
+          }
+        }
       }
     }
 
@@ -281,6 +327,22 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
       });
     };
 
+    // the transparent cut-outs for the work section: small, fetched a moment after the page is up
+    cutsRef.current = new Array(TOTAL_FRAMES).fill(null);
+    const cutTimer = window.setTimeout(() => {
+      for (let i = CUT_FIRST; i <= CUT_LAST; i++) {
+        const im = new Image();
+        im.decoding = "async";
+        im.onload = () => {
+          if (isMountedRef.current) {
+            cutsRef.current[i] = im;
+            cutKeyRef.current = "";
+          }
+        };
+        im.src = formatCutUrl(i);
+      }
+    }, 1500);
+
     // 2. High-priority batch (Frames 1-30)
     const priorityIndices = Array.from({ length: 30 }, (_, i) => i + 1);
     Promise.all(priorityIndices.map(loadFrame)).then(() => {
@@ -312,6 +374,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
 
     return () => {
       isMountedRef.current = false;
+      window.clearTimeout(cutTimer);
       window.removeEventListener("resize", handleResize);
     };
   }, [drawFrame, handleResize, onTimeUpdate]);
@@ -362,6 +425,7 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
   }, [drawFrame, reducedMotion]);
 
   return (
+    <>
     <div
       className="fixed inset-0 w-screen overflow-hidden pointer-events-none select-none z-0"
       style={{
@@ -390,5 +454,13 @@ export const CharacterStage: React.FC<CharacterStageProps> = ({
       {/* Subtle editorial film grain */}
       <div className="absolute inset-0 w-full h-full film-grain pointer-events-none opacity-40" />
     </div>
+    {/* he steps in front of the card wall (above WorkSection's z-20); transparent everywhere else */}
+    <canvas
+      ref={cutCanvasRef}
+      className="fixed inset-0 w-screen pointer-events-none select-none z-[21]"
+      style={{ height: "100dvh" }}
+      aria-hidden="true"
+    />
+    </>
   );
 };

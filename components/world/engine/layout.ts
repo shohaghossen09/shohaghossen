@@ -191,6 +191,97 @@ function segDist(sg: { ax: number; az: number; bx: number; bz: number; hw: numbe
   return Math.hypot(ex, ez) - sg.hw;
 }
 
+/**
+ * Make every road run dead straight through a bridge: points of a road within `flat` metres (measured along the road) of the
+ * bridge centre are pulled onto the axis (tangent (tx, tz)); beyond that the road leaves on a smooth Hermite curve that ends on its old path with its
+ * old heading `fade` metres further on, and any road that starts or ends on the moved stretch (a junction) follows it.
+ * The centre point itself stays where it is (the deck is built on it).
+ */
+export function straightenRoads(cx: number, cz: number, tx: number, tz: number, flat: number, fade: number): void {
+  // find the one road (and the vertex on it) that carries this bridge; only the stretch of THAT road, measured along the road itself, is touched,
+  // so another part of the road that happens to pass close by (a hairpin, a loop) is never dragged
+  let best: Road | null = null, bi = -1, bd = 1e9;
+  for (const rd of ROADS) {
+    for (let i = 0; i < rd.pts.length; i++) {
+      const d = Math.hypot(rd.pts[i][0] - cx, rd.pts[i][1] - cz);
+      if (d < bd) { bd = d; best = rd; bi = i; }
+    }
+  }
+  if (!best || bd > 4) return;
+  const pts = best.pts, n = pts.length;
+  const orig = pts.map((p) => [p[0], p[1]] as V2);
+  for (const dir of [1, -1]) {
+    let arc = 0;
+    const chain: { i: number; arc: number }[] = [];
+    for (let k = dir === 1 ? 0 : 1; k < n; k++) {
+      let i = bi + dir * k;
+      if (best.closed) i = ((i % n) + n) % n; else if (i < 0 || i >= n) break;
+      if (k > 0) {
+        const j = best.closed ? (((bi + dir * (k - 1)) % n) + n) % n : bi + dir * (k - 1);
+        arc += Math.hypot(orig[i][0] - orig[j][0], orig[i][1] - orig[j][1]);
+      }
+      if (arc > flat + fade + 3) break;
+      chain.push({ i, arc });
+      if (arc > flat) continue;
+      // dead straight over the deck, the ramps and a little beyond
+      const dx = orig[i][0] - cx, dz = orig[i][1] - cz;
+      pts[i][0] = cx + tx * (dx * tx + dz * tz);
+      pts[i][1] = cz + tz * (dx * tx + dz * tz);
+    }
+    // from the end of the straight part the road leaves on a smooth curve (a cubic Hermite spline: it starts along the bridge axis and
+    // arrives at the old road with the old road's own heading), so there is no kink where the straight and the bent road meet
+    let m0 = -1, m1 = -1;
+    chain.forEach((c, m) => { if (c.arc <= flat) m0 = m; if (c.arc <= flat + fade) m1 = m; });
+    if (m0 < 0 || m1 - m0 < 3 || m1 + 1 >= chain.length) continue;
+    const P0 = pts[chain[m0].i], P1 = orig[chain[m1].i];
+    const rx = orig[chain[m0 + 1].i][0] - orig[chain[m0].i][0], rz = orig[chain[m0 + 1].i][1] - orig[chain[m0].i][1];
+    const sg = rx * tx + rz * tz >= 0 ? 1 : -1;
+    const T0 = [tx * sg, tz * sg];
+    let t1x = orig[chain[m1 + 1].i][0] - orig[chain[m1 - 1].i][0], t1z = orig[chain[m1 + 1].i][1] - orig[chain[m1 - 1].i][1];
+    const tl = Math.hypot(t1x, t1z) || 1;
+    t1x /= tl; t1z /= tl;
+    const L = Math.hypot(P1[0] - P0[0], P1[1] - P0[1]);
+    const span = chain[m1].arc - chain[m0].arc || 1;
+    for (let m = m0 + 1; m < m1; m++) {
+      const u = (chain[m].arc - chain[m0].arc) / span;
+      const u2 = u * u, u3 = u2 * u;
+      const h00 = 2 * u3 - 3 * u2 + 1, h10 = u3 - 2 * u2 + u, h01 = -2 * u3 + 3 * u2, h11 = u3 - u2;
+      const q = pts[chain[m].i];
+      q[0] = h00 * P0[0] + h10 * L * T0[0] + h01 * P1[0] + h11 * L * t1x;
+      q[1] = h00 * P0[1] + h10 * L * T0[1] + h01 * P1[1] + h11 * L * t1z;
+    }
+  }
+  // roads that begin or end on the stretch just moved (a junction, a spur's end) follow it, so no stub or gap is left behind
+  for (const rd of ROADS) {
+    if (rd === best || rd.closed || rd.pts.length < 3) continue;
+    for (const end of [0, 1]) {
+      const m = rd.pts.length;
+      const e = end === 0 ? 0 : m - 1;
+      let bj = -1, bdd = 3.5;
+      for (let j = 0; j < n; j++) {
+        const dd = Math.hypot(orig[j][0] - rd.pts[e][0], orig[j][1] - rd.pts[e][1]);
+        if (dd < bdd) { bdd = dd; bj = j; }
+      }
+      if (bj < 0) continue;
+      const dx = pts[bj][0] - orig[bj][0], dz = pts[bj][1] - orig[bj][1];
+      if (Math.hypot(dx, dz) < 0.02) continue;
+      const snap = rd.pts.map((p) => [p[0], p[1]] as V2);
+      let arc = 0;
+      for (let k = 0; k < m; k++) {
+        const i = end === 0 ? k : m - 1 - k;
+        if (k > 0) { const j = end === 0 ? k - 1 : m - k; arc += Math.hypot(snap[i][0] - snap[j][0], snap[i][1] - snap[j][1]); }
+        if (arc > 14) break;
+        const k2 = 1 - arc / 14;
+        const w = k2 * k2 * (3 - 2 * k2);
+        rd.pts[i][0] = snap[i][0] + dx * w;
+        rd.pts[i][1] = snap[i][1] + dz * w;
+      }
+    }
+  }
+  segGrid = null;
+  segData = null;
+}
+
 /** shortest distance from (x, z) to the edge of any road (negative inside the road surface) */
 export function roadClearance(x: number, z: number): number {
   if (!segGrid || !segData) buildSegGrid();

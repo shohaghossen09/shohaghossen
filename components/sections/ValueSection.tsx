@@ -43,7 +43,7 @@ export const ValueSection: React.FC<ValueSectionProps> = ({ progress }) => {
       style={{ opacity }}
     >
       {/* Mobile View: Active Value Pillar Card at Bottom */}
-      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto w-full max-w-md mx-auto">
+      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto rv-rise w-full max-w-md mx-auto">
         <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
           {VALUE_PILLARS.map((p) => (
             <button
@@ -87,12 +87,12 @@ export const ValueSection: React.FC<ValueSectionProps> = ({ progress }) => {
       {/* Desktop View: Flanking Columns with 100% Clear Center Corridor */}
       <div className="hidden lg:flex w-full items-center justify-between gap-6">
         {/* Left Flank: Header + Attention & Trust */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3.5 pointer-events-auto">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3.5 pointer-events-auto rv-left">
           <div className="mb-1">
 
             <h2 className="text-xl xl:text-3xl font-extrabold tracking-tight text-stone-950 uppercase leading-tight mb-1">
               IT&apos;S NOT JUST ABOUT
-              <span className="block text-amber-800 italic font-serif lowercase text-xl xl:text-2xl">
+              <span className="block text-amber-800 italic font-serif lowercase ink-flow text-xl xl:text-2xl">
                 building a website.
               </span>
             </h2>
@@ -156,7 +156,7 @@ export const ValueSection: React.FC<ValueSectionProps> = ({ progress }) => {
         </div>
 
         {/* Right Flank: Conversions & Growth */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3.5 pointer-events-auto items-end">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3.5 pointer-events-auto items-end rv-right">
           {rightPillars.map((pillar) => {
             const IconComp = PILLAR_ICONS[pillar.id as keyof typeof PILLAR_ICONS] || Sparkles;
             const isSelected = activePillarId === pillar.id;

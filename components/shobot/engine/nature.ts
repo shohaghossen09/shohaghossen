@@ -580,18 +580,57 @@ void main() {
 }`;
 
 // ----------------------------------------------------------------------------------------------------- water
+/**
+ * the sea's wave train: five crossing swells around the wind direction. Each is an "exponential sine" (sharp crests, broad troughs, like a
+ * trochoidal ocean wave) travelling at its deep-water speed, sqrt(g / k). r = (height, d/dx, d/dz); the wind's strength scales the whole thing.
+ */
+const SEA_GLSL = `
+void wv(inout vec3 r, vec2 p, float t, vec2 wd, float k, float ang, float a, float ph) {
+  float c = cos(ang), s = sin(ang);
+  vec2 dr = vec2(wd.x * c - wd.y * s, wd.x * s + wd.y * c);
+  float th = dot(dr, p) * k - sqrt(9.8 * k) * t * 0.62 + ph;
+  float e = exp(sin(th));
+  r.x += a * (e - 1.266) * 0.6;
+  r.yz += dr * (a * 0.6 * e * cos(th) * k);
+}
+vec3 seaWaves(vec2 p, float t, vec2 wd, float amp, float fine) {
+  vec3 r = vec3(0.0);
+  wv(r, p, t, wd, 0.30, 0.0, 0.34 * amp, 0.0);
+  wv(r, p, t, wd, 0.52, 0.45, 0.19 * amp, 1.7);
+  wv(r, p, t, wd, 0.85, -0.62, 0.10 * amp, 3.1);
+  if (fine > 0.5) {
+    wv(r, p, t, wd, 1.4, 1.0, 0.05 * amp, 0.6);
+    wv(r, p, t, wd, 2.3, -1.25, 0.025 * amp, 2.2);
+  }
+  return r;
+}
+`;
+
 const WATER_VS = `
 attribute vec3 aPos;
 attribute vec3 aNor;
 uniform mat4 uVP;
+uniform float uWT;
+uniform vec2 uWV;
 varying vec3 vW;
 varying float vDepth;
 varying float vFoam;
+varying float vSea;
+${SEA_GLSL}
 void main() {
-  vW = aPos;
+  vec3 P = aPos;
   vDepth = aNor.x;
   vFoam = aNor.y;
-  gl_Position = uVP * vec4(aPos, 1.0);
+  vSea = aNor.z;
+  if (aNor.z > 0.5) {
+    // real swell: the open sea heaves up and down (it dies away to nothing at the waterline so the beach never pokes through)
+    float len = length(uWV);
+    float amp = 0.45 + 0.75 * min(len, 1.6);
+    vec3 w = seaWaves(aPos.xz, uWT, vec2(0.88, 0.48), amp, 0.0);
+    P.y += w.x * smoothstep(0.1, 2.0, aNor.x);
+  }
+  vW = P;
+  gl_Position = uVP * vec4(P, 1.0);
 }`;
 
 const WATER_FS = `
@@ -603,9 +642,12 @@ precision mediump float;
 varying vec3 vW;
 varying float vDepth;
 varying float vFoam;
+varying float vSea;
 uniform vec3 uEye;
 uniform vec4 uRip[16];
+uniform vec2 uWindW;
 ${ATMO_FS}
+${SEA_GLSL}
 vec2 waveGrad(vec2 p) {
   vec2 g = vec2(0.0);
   vec2 d0 = vec2(0.8, 0.6);   g += d0 * cos(dot(d0, p) * 0.55 + uTime * 0.9) * 0.040 * 0.55;
@@ -638,13 +680,22 @@ void main() {
   g += sw * cos(dot(sw, p) * 0.21 + uTime * 0.7) * 0.036;
   vec2 sw2 = vec2(-0.42, 0.91);
   g += sw2 * cos(dot(sw2, p) * 0.33 + uTime * 0.85 + 1.7) * 0.026;
+  // the sea proper: the same swells the vertices ride on (plus two finer ones), turning the normals so the crests catch the light
+  float wlen = length(uWindW);
+  float wamp = 0.45 + 0.75 * min(wlen, 1.6);
+  vec3 sw3 = vec3(0.0);
+  if (vSea > 0.5) {
+    sw3 = seaWaves(p, uTime, vec2(0.88, 0.48), wamp, 1.0);
+    g += sw3.yz * 1.25 * smoothstep(0.05, 1.2, vDepth + 0.2);
+  }
   float e = 0.3;
   vec2 q = p * 1.6 + vec2(uTime * 0.06, -uTime * 0.05);
   g += vec2(vnoise(q + vec2(e, 0.0)) - vnoise(q - vec2(e, 0.0)), vnoise(q + vec2(0.0, e)) - vnoise(q - vec2(0.0, e))) * 0.22;
 #ifndef LITE
-  // fine wind ripples on top
-  vec2 q2 = p * 4.3 - vec2(uTime * 0.31, -uTime * 0.23);
-  g += vec2(vnoise(q2 + vec2(0.2, 0.0)) - vnoise(q2 - vec2(0.2, 0.0)), vnoise(q2 + vec2(0.0, 0.2)) - vnoise(q2 - vec2(0.0, 0.2))) * 0.07;
+  // fine wind ripples on top: they run downwind and get rougher in a gust (cat's-paws darken the water where the gust hits)
+  vec2 wdn = vec2(0.88, 0.48); // fixed bearing: a wind that turned would swirl the pattern far out at sea
+  vec2 q2 = p * 4.3 - wdn * uTime * (0.35 + 0.5 * wlen);
+  g += vec2(vnoise(q2 + vec2(0.2, 0.0)) - vnoise(q2 - vec2(0.2, 0.0)), vnoise(q2 + vec2(0.0, 0.2)) - vnoise(q2 - vec2(0.0, 0.2))) * (0.05 + 0.07 * min(wlen, 1.5));
 #endif
   float wakeFoam = 0.0;
   for (int i = 0; i < 16; i++) {
@@ -723,6 +774,10 @@ void main() {
 #endif
   float cap = smoothstep(0.76, 0.93, crest + 0.5 * g.x + 0.3 * g.y) * sea * smoothstep(1.6, 3.2, d);
   foam = clamp(foam + cap * 0.5, 0.0, 1.0);
+  // breaking crests: where a swell peaks the water tips over into white, streaky foam that trails behind the crest
+  float crestK = smoothstep(0.17, 0.4, sw3.x + 0.1 * (fn - 0.5)) * vSea * smoothstep(1.2, 2.8, d);
+  foam = clamp(foam + crestK * (0.35 + 0.5 * smoothstep(0.7, 1.4, wamp)), 0.0, 1.0);
+  col += vec3(0.02, 0.1, 0.09) * smoothstep(0.08, 0.3, sw3.x) * vSea * sunL;
   foam = clamp(foam + smoothstep(0.3, 0.85, wakeFoam * (0.55 + 0.9 * fn)) * 0.85, 0.0, 1.0);
   col = mix(col, vec3(0.9, 0.93, 0.95) * (0.45 + 0.75 * sunL) * (1.0 - 0.9 * uNight), foam * 0.88);
   float alpha = smoothstep(0.0, 0.1, d) * mix(0.55, 1.0, 1.0 - exp(-d * 1.6));
@@ -842,7 +897,7 @@ export class Nature {
       "uHLP0", "uHLP1", "uHLD", "uHLK",
     ]);
     this.water = link(gl, WATER_VS, WATER_FS, [
-      "uVP", "uEye", "uRip[0]", "uSunW", "uSunCol", "uSkyUp", "uSkyHor", "uGroundB", "uFogCol", "uFog", "uExp", "uTime",
+      "uVP", "uEye", "uRip[0]", "uWT", "uWV", "uWindW", "uSunW", "uSunCol", "uSkyUp", "uSkyHor", "uGroundB", "uFogCol", "uFog", "uExp", "uTime",
       "uNight", "uMoonW", "uHLP0", "uHLP1", "uHLD", "uHLK",
     ]);
   }
@@ -914,11 +969,12 @@ export class Nature {
   }
 
   /** positions (x,y,z), per-vertex water depth and per-vertex shore-foam amount (0..1) */
-  addWater(pos: Float32Array, depth: Float32Array, foam: Float32Array, idx: Uint16Array | Uint32Array) {
+  addWater(pos: Float32Array, depth: Float32Array, foam: Float32Array, idx: Uint16Array | Uint32Array, sea = false) {
     const nor = new Float32Array(depth.length * 3);
     for (let i = 0; i < depth.length; i++) {
       nor[i * 3] = depth[i];
       nor[i * 3 + 1] = foam[i];
+      nor[i * 3 + 2] = sea ? 1 : 0;
     }
     this.waterMeshes.push(this.r.uploadMesh(pos, nor, idx));
   }
@@ -1029,6 +1085,9 @@ export class Nature {
     gl.uniformMatrix4fv(w.u.uVP, false, this.viewProj());
     gl.uniform3fv(w.u.uEye, this.r.eye);
     gl.uniform4fv(w.u.uRip, this.ripples);
+    gl.uniform1f(w.u.uWT, this.time);
+    gl.uniform2f(w.u.uWV, this.wind[0], this.wind[1]);
+    gl.uniform2f(w.u.uWindW, this.wind[0], this.wind[1]);
     setAtmosphere(gl, w.u, a, this.time);
     for (const m of this.waterMeshes) {
       this.bindMesh(m);

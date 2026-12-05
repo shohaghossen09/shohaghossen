@@ -34,6 +34,8 @@ export interface EngineState {
   water?: number;
   /** 0..1: how close the buggy is to the beach (waves rolling in) */
   shore?: number;
+  /** wind strength (0..1.5) from the world's gusts */
+  wind?: number;
   /** 0..1: how far the world has turned to night (crickets) */
   night?: number;
   /** vertical speed of the body on its springs */
@@ -59,6 +61,12 @@ export interface WorldAudio {
   croak(pan?: number, near?: number): void;
   /** a thunderclap: near 0..1 (1 = right overhead: a sharp crack then a long roll), delay in seconds (the flash is seen first) */
   thunder(near?: number, delay?: number, pan?: number): void;
+  /** one wingbeat: a soft flutter of feathers, power 0..1 */
+  flap(near?: number, pan?: number, power?: number): void;
+  /** a startled burst of fast wingbeats (a flock or songbird flushing); count beats */
+  flutter(near?: number, pan?: number, count?: number): void;
+  /** a brick (or letter block) dragging across the ground: call every frame while one slides; speed in m/s, near 0..1 */
+  scrape(speed: number, pan?: number, near?: number): void;
   /** the pop and crackle of a fire; near 0..1, called a few times a second while something burns */
   crackle(near?: number, pan?: number): void;
   dispose(): void;
@@ -95,6 +103,7 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
   let lastChirp = 0;
   let lastCroak = 0;
   let lastCrackle = 0;
+  let lastFlap = 0;
   let cricketT = 0;
   let noiseBuf!: AudioBuffer;
   let engA!: OscillatorNode;
@@ -117,6 +126,12 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
   let shoreG!: GainNode;
   let shoreLP!: BiquadFilterNode;
   let wavePh = 0;
+  let wavePer = 1;
+  let rustleG!: GainNode;
+  let rustleBP!: BiquadFilterNode;
+  let fizzG!: GainNode;
+  let howlG!: GainNode;
+  let howlBP!: BiquadFilterNode;
   let whistle!: OscillatorNode;
   let whistleG!: GainNode;
   let roarG!: GainNode;
@@ -126,6 +141,83 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
   let hornOn = false;
 
   const lastBump: Record<string, number> = {};
+
+  // real recordings (public/sfx): decoded once after the first unlock; until they arrive the synthesised sounds play
+  const samples: { hits?: AudioBuffer; boom?: AudioBuffer; thunder?: AudioBuffer; scrape?: AudioBuffer } = {};
+  // [start, length] in seconds of each brick knock inside brick_hits.wav (a short list first = the light ones)
+  const HITS: [number, number][] = [[0.65, 0.226], [0.926, 0.181], [1.157, 0.226], [1.433, 0.181], [1.664, 0.226], [2.59, 0.251], [2.891, 0.201], [0, 0.6], [1.94, 0.6]];
+  let scrapeSrc: AudioBufferSourceNode | null = null;
+  let scrapeGain: GainNode | null = null;
+  let scrapePan: StereoPannerNode | null = null;
+  let scrapeLevel = 0;
+  let scrapeRate = 1;
+  let scrapePanV = 0;
+  const loadSamples = (c: Ctx) => {
+    const get = (name: string, set: (b: AudioBuffer) => void) => {
+      try {
+        void fetch(`/sfx/${name}`)
+          .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error("sfx"))))
+          .then((ab) => new Promise<AudioBuffer>((res, rej) => c.decodeAudioData(ab, res, rej)))
+          .then((b) => {
+            if (!disposed) set(b);
+          })
+          .catch(() => undefined);
+      } catch {
+        /* no fetch: stay synthesised */
+      }
+    };
+    get("brick_hits.wav", (b) => (samples.hits = b));
+    get("explosion.mp3", (b) => (samples.boom = b));
+    get("thunder.mp3", (b) => (samples.thunder = b));
+    get("scrape.mp3", (b) => {
+      samples.scrape = b;
+      startScrape(c);
+    });
+  };
+  /** one-shot from a decoded buffer: gain, playback rate, optional slice, optional low-pass (distance) */
+  const playSample = (c: Ctx, out: AudioNode, buf: AudioBuffer, t: number, gain: number, rate = 1, off = 0, len = 0, lp = 0) => {
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = c.createGain();
+    g.gain.value = gain;
+    let tail: AudioNode = src;
+    if (lp > 0) {
+      const f = c.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.value = lp;
+      src.connect(f);
+      tail = f;
+    }
+    tail.connect(g);
+    g.connect(out);
+    const dur = len > 0 ? len : buf.duration - off;
+    if (len > 0) {
+      const fade = Math.min(0.03, len * 0.25);
+      g.gain.setValueAtTime(gain, t + Math.max(0, len / rate - fade));
+      g.gain.linearRampToValueAtTime(0, t + len / rate);
+    }
+    src.start(t, off, dur);
+    src.onended = () => {
+      try { src.disconnect(); g.disconnect(); } catch { /* gone */ }
+    };
+  };
+  /** the looping brick-on-concrete scrape: silent until something slides (see scrape()) */
+  const startScrape = (c: Ctx) => {
+    if (scrapeSrc || !samples.scrape) return;
+    scrapeSrc = c.createBufferSource();
+    scrapeSrc.buffer = samples.scrape;
+    scrapeSrc.loop = true;
+    scrapeGain = c.createGain();
+    scrapeGain.gain.value = 0;
+    scrapeSrc.connect(scrapeGain);
+    if (typeof c.createStereoPanner === "function") {
+      scrapePan = c.createStereoPanner();
+      scrapeGain.connect(scrapePan);
+      scrapePan.connect(sfxBus);
+    } else scrapeGain.connect(sfxBus);
+    scrapeSrc.start();
+  };
   let nextStep = 0;
   let step = 0;
   let timer = 0;
@@ -388,6 +480,30 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
     shoreG.connect(sfxBus);
     sh.start();
 
+    // wind in the leaves (a bright rustle that comes in gusts), a low moving howl round the corners, and the fizz of foam draining down the sand
+    const mk = (bt: BiquadFilterType, f: number, q: number) => {
+      const n = c.createBufferSource();
+      n.buffer = noiseBuf;
+      n.loop = true;
+      n.playbackRate.value = 0.9 + Math.random() * 0.2;
+      const bp = c.createBiquadFilter();
+      bp.type = bt;
+      bp.frequency.value = f;
+      bp.Q.value = q;
+      const g = c.createGain();
+      g.gain.value = 0;
+      n.connect(bp);
+      bp.connect(g);
+      g.connect(sfxBus);
+      n.start();
+      return { bp, g };
+    };
+    const ru = mk("bandpass", 3000, 0.55);
+    rustleBP = ru.bp; rustleG = ru.g;
+    const hw = mk("bandpass", 260, 3.2);
+    howlBP = hw.bp; howlG = hw.g;
+    fizzG = mk("highpass", 3600, 0.5).g;
+
     // turbo whistle and flame roar while boosting
     whistle = c.createOscillator();
     whistle.type = "sine";
@@ -428,6 +544,7 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
     }
     hf.connect(hornG);
     hornG.connect(sfxBus);
+    loadSamples(c);
     return true;
   };
 
@@ -566,6 +683,13 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
       return unlocked && !!ctx && !muted;
     },
     update(dt, s) {
+      if (ctx && scrapeGain && scrapeSrc) {
+        const t0 = ctx.currentTime;
+        scrapeGain.gain.setTargetAtTime(muted ? 0 : scrapeLevel * 0.85, t0, 0.05);
+        scrapeSrc.playbackRate.setTargetAtTime(scrapeRate, t0, 0.08);
+        if (scrapePan) scrapePan.pan.setTargetAtTime(Math.max(-1, Math.min(1, scrapePanV)), t0, 0.08);
+        scrapeLevel = 0; // the caller refreshes it every frame while something slides
+      }
       if (!ctx || muted || ctx.state !== "running") return;
       const t = ctx.currentTime;
       // night: crickets, short trills of a high pure tone, one now and then from a random direction
@@ -630,14 +754,24 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
       const wet = s.water ?? 0;
       waterBP.frequency.setTargetAtTime(900 + sp * 1800, t, 0.1);
       waterG.gain.setTargetAtTime(s.airborne ? 0 : wet * (0.02 + sp * 0.16), t, 0.12);
-      wavePh += dt * 0.9;
+      // waves arrive in sets of unequal length: a slow build, a crash with a bright hiss, then the backwash draining with a falling tone
+      wavePh += dt * 0.9 * wavePer;
+      if (wavePh > Math.PI * 2) { wavePh -= Math.PI * 2; wavePer = 0.62 + rnd() * 0.75; }
       const sw = 0.5 + 0.5 * Math.sin(wavePh);
       const swell = sw * sw;
-      shoreLP.frequency.setTargetAtTime(380 + 900 * swell, t, 0.25);
-      shoreG.gain.setTargetAtTime((s.shore ?? 0) * (0.006 + 0.05 * swell), t, 0.3);
+      const draining = Math.max(0, Math.cos(wavePh)) * swell; // just past the crest
+      shoreLP.frequency.setTargetAtTime(380 + 1500 * swell, t, 0.2);
+      shoreG.gain.setTargetAtTime((s.shore ?? 0) * (0.006 + 0.06 * swell), t, 0.25);
+      fizzG.gain.setTargetAtTime((s.shore ?? 0) * 0.02 * draining * draining, t, 0.12);
       // ambient breeze
       gust += dt * 0.23;
-      ambG.gain.setTargetAtTime(0.007 + 0.006 * (1 + Math.sin(gust)), t, 0.4);
+      const wnd = Math.max(0, Math.min(1.6, s.wind ?? 0.7));
+      const flut = 0.5 + 0.25 * Math.sin(gust * 9.1) + 0.25 * Math.sin(gust * 17.3 + 1.2);
+      ambG.gain.setTargetAtTime(0.006 + 0.012 * wnd + 0.005 * (1 + Math.sin(gust)), t, 0.35);
+      rustleG.gain.setTargetAtTime((0.0008 + 0.0065 * wnd * wnd) * flut * (1 - 0.8 * (s.night ?? 0) * 0.3), t, 0.12);
+      rustleBP.frequency.setTargetAtTime(2200 + 1500 * wnd + 500 * Math.sin(gust * 3.3), t, 0.2);
+      howlG.gain.setTargetAtTime(0.0015 + 0.011 * Math.max(0, wnd - 0.5) ** 2 * (0.6 + 0.4 * Math.sin(gust * 2.1)), t, 0.3);
+      howlBP.frequency.setTargetAtTime(210 + 220 * wnd + 120 * Math.sin(gust * 1.3), t, 0.3);
       ambLP.frequency.setTargetAtTime(380 + 200 * Math.sin(gust * 1.7), t, 0.4);
       // handbrake ratchet, reverse beeper, suspension thumps
       if (s.handbrake && !prevHb && s.speed > 0.5) {
@@ -682,7 +816,7 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
       const t = ctx.currentTime;
       if (t - (lastBump[kind] ?? -1) < 0.075) return;
       lastBump[kind] = t;
-      const v = Math.max(0.08, Math.min(1, strength / 12)) * Math.max(0.15, near);
+      let v = Math.max(0.08, Math.min(1, strength / 12)) * Math.max(0.15, near);
       const pf = 0.92 + rnd() * 0.16;
       // every impact is placed in the stereo field and gets quieter the further it is from the buggy
       const bus = ctx.createGain();
@@ -705,27 +839,73 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
           noise(bus, t, 0.2 * v, 0.12, "lowpass", 600);
           break;
         case "brick": {
-          // measured from the reference clip: a dry stone knock with its body between 430 and 650 Hz, a low thud under it (60-170 Hz)
-          // and almost nothing above 2 kHz; it is gone in about 0.2 s
-          tone(bus, "sine", 600 * pf, t, 0.4 * v, 0.0015, 0.09, 0, 420 * pf);
-          tone(bus, "sine", 430 * pf, t, 0.3 * v, 0.002, 0.12, 0, 300 * pf);
-          tone(bus, "triangle", 1250 * pf, t, 0.07 * v, 0.001, 0.025, 0, 800);
-          tone(bus, "sine", 150 * pf, t, 0.46 * v, 0.003, 0.22, 0, 62);
-          noise(bus, t, 0.08 * v, 0.035, "bandpass", 1400, 1.1);
-          noise(bus, t + 0.004, 0.16 * v, 0.13, "lowpass", 380);
+          if (samples.hits) {
+            // a real brick knock from the recording, pitched a little differently every time; light taps use the short ones
+            const light = v < 0.35;
+            const n = light ? 5 : HITS.length;
+            const [o, l] = HITS[Math.floor(rnd() * n)];
+            playSample(ctx, bus, samples.hits, t, Math.min(1.1, 0.35 + v * 1.1), 0.9 + rnd() * 0.22, o, l);
+            break;
+          }
+          // a real brick knock: a hard, bright "clack" (a click plus the inharmonic rings of a hard dry block that die in ~20 ms),
+          // a short solid thud under it, then a second brick tapping and a few bits of grit skittering. Never a ringing "bong", never a beep.
+          noise(bus, t, 0.55 * v, 0.012, "bandpass", 3600 + rnd() * 600, 1.1);
+          noise(bus, t, 0.34 * v, 0.03, "highpass", 5200);
+          for (const [f, a, d] of [[1180, 0.36, 0.034], [2260, 0.3, 0.022], [3480, 0.2, 0.014], [5100, 0.1, 0.01]] as [number, number, number][]) tone(bus, "sine", f * pf * (0.97 + rnd() * 0.06), t, a * v, 0.0008, d);
+          tone(bus, "sine", 210 * pf, t, 0.62 * v, 0.002, 0.11, 0, 78);
+          tone(bus, "triangle", 420 * pf, t, 0.22 * v, 0.001, 0.05, 1400, 190);
+          noise(bus, t + 0.002, 0.3 * v, 0.07, "lowpass", 700);
+          // the second brick, a little later and a little duller
+          const d2 = 0.045 + rnd() * 0.035;
+          noise(bus, t + d2, 0.3 * v, 0.01, "bandpass", 2900 + rnd() * 700, 1.1);
+          for (const [f, a, d] of [[960, 0.26, 0.03], [1840, 0.2, 0.018]] as [number, number, number][]) tone(bus, "sine", f * pf * (0.96 + rnd() * 0.08), t + d2, a * v, 0.0008, d);
+          tone(bus, "sine", 170 * pf, t + d2, 0.3 * v, 0.002, 0.07, 0, 80);
+          // grit
+          for (let i = 0; i < 4; i++) {
+            const dt = 0.1 + Math.pow(rnd(), 1.4) * 0.28;
+            noise(bus, t + dt, (0.1 + rnd() * 0.08) * v, 0.008, "bandpass", 3200 + rnd() * 2600, 1.4);
+          }
           break;
         }
         case "blast": {
+          if (samples.boom) {
+            // the real explosion recording carries it; the synthesised boom stays underneath at low level for the sub-bass
+            playSample(ctx, bus, samples.boom, t, Math.min(1.2, 0.5 + v * 0.8), 0.96 + rnd() * 0.08);
+            v *= 0.35;
+          }
           // an explosion, after the reference: a hard broadband crack, a deep thump (peak 50-180 Hz) that takes ~0.8 s to die,
           // a body of low noise, then 1-5 kHz crackle and rattling debris for a second or two
           noise(bus, t, 0.42 * v, 0.05, "bandpass", 2600, 0.5);
-          noise(bus, t, 0.5 * v, 0.3, "lowpass", 2400);
-          noise(bus, t + 0.01, 0.55 * v, 0.9, "lowpass", 480);
-          tone(bus, "sine", 170 * pf, t, 0.8 * v, 0.003, 0.85, 0, 40);
-          tone(bus, "sine", 100 * pf, t, 0.6 * v, 0.004, 0.6, 0, 34);
-          tone(bus, "triangle", 260 * pf, t, 0.3 * v, 0.003, 0.3, 700, 80);
+          noise(bus, t, 0.34 * v, 0.25, "lowpass", 1800);
+          noise(bus, t + 0.01, 0.8 * v, 1.4, "lowpass", 260, 0.9);
+          // small speakers cannot play the deep notes, so the boom also goes through a soft clipper: it adds the 100-400 Hz harmonics that make the
+          // slam audible (and feel heavy) on a laptop or a phone
+          {
+            const sat = ctx.createWaveShaper();
+            const curve = new Float32Array(1024);
+            for (let i = 0; i < curve.length; i++) { const x = (i / (curve.length - 1)) * 2 - 1; curve[i] = Math.tanh(3.4 * x); }
+            sat.curve = curve;
+            const sg = ctx.createGain();
+            sg.gain.value = 0.62;
+            sat.connect(sg);
+            sg.connect(bus);
+            tone(sat, "sine", 96 * pf, t, 0.8 * v, 0.003, 0.9, 0, 34);
+            tone(sat, "sine", 62 * pf, t, 0.8 * v, 0.004, 1.4, 0, 26);
+            tone(sat, "sine", 150 * pf, t, 0.5 * v, 0.002, 0.35, 0, 55);
+            noise(sat, t, 0.5 * v, 0.5, "lowpass", 420, 0.9);
+          }
+          // the BOOM: a heavy low slam whose pitch falls away, with a deep sub underneath that hangs on for two seconds
+          tone(bus, "sine", 135 * pf, t, 1.05 * v, 0.004, 1.3, 0, 28);
+          tone(bus, "sine", 82 * pf, t, 0.95 * v, 0.006, 1.8, 0, 24);
+          tone(bus, "sine", 48 * pf, t + 0.01, 0.8 * v, 0.012, 2.3, 0, 21);
+          tone(bus, "triangle", 110 * pf, t, 0.3 * v, 0.004, 0.5, 260, 40);
           noise(bus, t + 0.08, 0.1 * v, 1.5, "bandpass", 3200, 0.6);
           noise(bus, t + 0.2, 0.06 * v, 1.2, "highpass", 5200);
+          // the fireball roaring and the smoke column rolling away: a low body that fades over ~2.5 s, with a second, deeper boom echoing off the hills
+          noise(bus, t + 0.05, 0.34 * v, 2.6, "lowpass", 220, 0.8);
+          tone(bus, "sine", 64 * pf, t + 0.02, 0.5 * v, 0.05, 1.9, 0, 30);
+          noise(bus, t + 0.42, 0.2 * v, 1.6, "lowpass", 160, 0.9);
+          tone(bus, "sine", 52 * pf, t + 0.42, 0.26 * v, 0.06, 1.4, 0, 28);
           for (let i = 0; i < 16; i++) {
             const dt = 0.06 + Math.pow(rnd(), 1.6) * 1.5;
             tone(bus, "triangle", (1300 + rnd() * 3800) * pf, t + dt, (0.05 + rnd() * 0.07) * v, 0.001, 0.012 + rnd() * 0.02, 0, 700);
@@ -834,18 +1014,78 @@ export function createAudio(initiallyMuted: boolean): WorldAudio {
         out = pn;
       }
       out.connect(sfxBus);
-      // the crack (only when it is close), then the roll: several low rumbles that swell and die one after another
-      if (near > 0.45) {
-        noise(bus, t, 0.5 * v, 0.07, "bandpass", 2200, 0.5);
-        noise(bus, t + 0.01, 0.4 * v, 0.35, "lowpass", 1800);
+      if (samples.thunder) {
+        // the real recording: far thunder is duller and a touch slower, near thunder is full
+        const nr = Math.max(0, Math.min(1, near));
+        playSample(ctx, bus, samples.thunder, t, 0.3 + 0.8 * nr, 0.9 + 0.12 * nr + rnd() * 0.05, 0, 0, 1800 + 14000 * nr * nr);
+        tone(bus, "sine", 52, t + 0.05, 0.25 * v, 0.1, 1.8, 0, 30);
+        return;
       }
+      // the crack (only when it is close), then the roll: several low rumbles that swell and die one after another
+      // like the photo's bolt: a hard split-second crack first (softer and duller when far), tearing noise that dies away, then the roll
+      const cr = 0.35 + 0.65 * Math.max(0, Math.min(1, near));
+      noise(bus, t, 0.62 * v * cr, 0.05, "bandpass", 3400, 0.5);
+      noise(bus, t, 0.5 * v * cr, 0.12, "highpass", 4200);
+      noise(bus, t + 0.01, 0.46 * v * cr, 0.45, "lowpass", 2200 * (0.4 + 0.6 * cr));
+      for (let i = 0; i < 5; i++) noise(bus, t + 0.05 + i * (0.05 + rnd() * 0.06), 0.18 * v * cr, 0.1 + rnd() * 0.1, "bandpass", 1500 + rnd() * 2500, 0.8);
       tone(bus, "sine", 62, t, 0.7 * v, 0.02, 1.8, 0, 30);
       noise(bus, t, 0.55 * v, 1.4, "lowpass", 300);
-      const n = 5 + Math.floor(rnd() * 3);
+      const n = 8 + Math.floor(rnd() * 4); // a long roll that keeps rumbling for 4-5 s
       for (let i = 0; i < n; i++) {
-        const dt = 0.25 + i * (0.4 + rnd() * 0.3);
+        const dt = 0.25 + i * (0.38 + rnd() * 0.3);
         noise(bus, t + dt, (0.4 - i * 0.03) * v, 1.3 + rnd() * 1.4, "lowpass", 140 + rnd() * 160, 0.9);
         tone(bus, "sine", 48 + rnd() * 24, t + dt, 0.3 * v, 0.1, 1.2 + rnd(), 0, 28);
+      }
+    },
+    flap(near = 1, pan = 0, power = 0.6) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      if (t - lastFlap < 0.07) return;
+      lastFlap = t;
+      const v = Math.max(0, Math.min(1, near)) * power;
+      if (v < 0.03) return;
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        pn.connect(sfxBus);
+      } else bus.connect(sfxBus);
+      // air pushed by the wing: a soft "fwup" — band noise swelling over ~30 ms and falling away, with a flick of feather ruffle
+      noise(bus, t, 0.16 * v, 0.09, "bandpass", 650 + rnd() * 350, 0.7);
+      noise(bus, t + 0.012, 0.07 * v, 0.07, "bandpass", 2300 + rnd() * 900, 0.9);
+      noise(bus, t + 0.04, 0.045 * v, 0.05, "highpass", 4200);
+    },
+    flutter(near = 1, pan = 0, count = 6) {
+      if (!ctx || muted || ctx.state !== "running") return;
+      const t = ctx.currentTime;
+      const v = Math.max(0, Math.min(1, near));
+      if (v < 0.04) return;
+      const bus = ctx.createGain();
+      bus.gain.value = 1;
+      if (typeof ctx.createStereoPanner === "function") {
+        const pn = ctx.createStereoPanner();
+        pn.pan.value = Math.max(-1, Math.min(1, pan));
+        bus.connect(pn);
+        pn.connect(sfxBus);
+      } else bus.connect(sfxBus);
+      // a quick clatter of beats that starts loud and thins out as the bird gets away
+      let dt = 0;
+      for (let i = 0; i < count; i++) {
+        const k = 1 - i / (count + 2);
+        noise(bus, t + dt, 0.2 * v * k, 0.045 + rnd() * 0.02, "bandpass", 900 + rnd() * 1200, 0.8);
+        noise(bus, t + dt + 0.008, 0.08 * v * k, 0.03, "highpass", 3800);
+        dt += 0.05 + i * 0.006 + rnd() * 0.015;
+      }
+    },
+    scrape(speed, pan = 0, near = 1) {
+      if (!ctx || muted || !scrapeGain) return;
+      const lv = Math.min(0.9, Math.max(0, (speed - 0.35) / 4.5)) * Math.max(0.1, near);
+      if (lv > scrapeLevel) {
+        scrapeLevel = lv;
+        scrapeRate = 0.75 + Math.min(1, speed / 7) * 0.55;
+        scrapePanV = pan;
       }
     },
     crackle(near = 1, pan = 0) {

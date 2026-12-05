@@ -34,11 +34,11 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
     >
       <div className="w-full flex flex-col lg:flex-row items-center justify-between gap-6">
         {/* Left Flank: Pure Floating Editorial Invitation (Background Completely Removed) */}
-        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center pointer-events-auto bg-transparent border-none shadow-none p-0">
+        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center rv-left pointer-events-auto bg-transparent border-none shadow-none p-0">
 
           <h2 className="text-xl sm:text-3xl lg:text-4xl xl:text-5xl font-extrabold tracking-tight text-stone-950 uppercase leading-[1.08] mb-2 sm:mb-4">
             HAVE AN IDEA
-            <span className="block text-amber-800 italic font-serif lowercase text-2xl sm:text-4xl xl:text-5xl">
+            <span className="block text-amber-800 italic font-serif lowercase ink-flow text-2xl sm:text-4xl xl:text-5xl">
               worth building?
             </span>
           </h2>
@@ -76,7 +76,7 @@ export const ContactSection: React.FC<ContactSectionProps> = ({
         </div>
 
         {/* Right Flank: Direct Channels Card (Desktop) */}
-        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3 pointer-events-auto items-end">
+        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3 pointer-events-auto items-end rv-right">
           <div className="w-full glass-card p-4 sm:p-5 rounded-2xl border border-white/80 shadow-xl">
             <div className="flex items-center justify-between text-xs font-mono text-stone-500 mb-2.5 border-b border-stone-200/60 pb-2">
               <span className="font-semibold text-stone-800">DIRECT CHANNELS</span>

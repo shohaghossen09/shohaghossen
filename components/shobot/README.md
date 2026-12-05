@@ -227,3 +227,77 @@ Measured with a software renderer (relative frame cost): grass ~45%, surface sha
 - **Cleaner scene**: no scattered mushrooms or loose pumpkins, far fewer loose hay bales; the key card fades five seconds after the first drive key.
 - **Bridges (round 15b)**: the flat deck now runs `hw + 3.2` m past each bank (plaza bridge `hw + 3.0`) so both ends land on the road / solid ground; drive test on all four bridges: no airborne frames, no falls.
 - **Exhibits (round 15b)**: every exhibit has its own idle motion (shield sways, reel spins, globe turns, trophy bounces, radar sweeps, shovel digs, screens flicker, network drifts, rocket hums); a click makes it jump, spin and throw sparks of its colour, then the project opens after ~0.4 s.
+
+## Round 16: real flames, and the rotating wall of work cards
+- **Flames** are drawn by their own shader (`renderer.drawFlames`, one draw call): each tongue is a point sprite whose fragment shader draws a tapering, wobbling flame (hot white-yellow core, orange body, dark red rim, ragged moving edge). Blasts are now a billowing mass of those tongues (no solid ball any more) plus a bright core glow, burst particles, smoke and a fire that keeps burning; campfires use the same tongues. Data per tongue: x, y, z, age, seed, heat, size, alpha (`pushFlame` in world.ts).
+- **"Built to make an impact" section** (`components/sections/WorkSection.tsx`) is now a curved, colourful wall of project cards in 3 rows that turns slowly round the walking character (CSS 3D, no extra library). Drag to spin, tabs turn the wall so the chosen project sits just right of the character, click a card to open the usual case-study window. Cards fade where they pass behind the character; the wall pauses on hover and with reduced motion.
+
+## Round 17: work wall, simplified and smoother; bigger blast
+- `WorkSection.tsx`: the tab row and the status bar are gone. The three rows of cards slide sideways on their own (the middle row the other way, each row at its own pace); drag to spin, the drift slows while the pointer rests on the wall. A card now opens the project's live website in a new tab (a drag never opens one). Smoothness: the wall is memoised so scrolling never re-renders it, per-frame work is only style writes on three rings and 27 cards, no CSS mask, no blur, hidden cards are `visibility:hidden`, and the drift speed eases in and out.
+- Blast: white flash, a shock-wave ring racing over the ground, a black burn mark that fades after about 10 s, a taller boiling smoke column and smoke while the fire burns, on top of the flame tongues of round 16.
+
+## Round 18
+
+- **Cards scroll behind the character** ("Built to make an impact"): `public/character_cutouts/frame_080–124.webp` are transparent cut-outs of the character
+  (made from the 180 frames with a wall-model + GrabCut matte). `CharacterStage` draws the matching cut-out on a second canvas (`z-[21]`) with exactly the
+  same geometry as the frame beneath, above the card wall (`WorkSection`, `z-20`), fading in/out with the section. The centre fade on the cards is gone,
+  so the cylinder of cards really passes behind him. On portrait screens the title pill moves to the bottom so it is not under his head.
+- **Blast**: a round yellow fireball with glowing orange lava lumps (`pushBlastGlows`) now sits inside the flame-tongue mass, tongues are tighter.
+  The real bruno-simon.com explosion could not be viewed from the build sandbox, so this follows the earlier reference video, not the site itself.
+
+## Round 19 (updated Round 20)
+
+- **Impact section**: the character keeps walking with scroll (frames 0–179 as before) while the curved card wall (`WorkSection`) rises from the bottom
+  (scroll 0.475–0.535), slides sideways round him and leaves upwards (0.605–0.665). The rise is eased in its own rAF loop so wheel steps never jerk it.
+  The ring grows with the screen (`ringFor`) so the curve reaches both edges. A transparent cut-out of him (`public/character_cutouts/frame_080–124.webp`)
+  is drawn above the cards by `CharacterStage` (second canvas, `z-[21]`) so the cards really pass behind him.
+- **Bridges** (Round 20: smaller still): `BRIDGE_H` 0.5, `BRIDGE_RAMP` 3.0, deck = water width + bank + 0.45 m each side (about 7.5 m), driven over in both directions.
+- **Ponds vs river**: after the river path is chosen any pond whose muddy bank (~1.4 R) would touch the water is shrunk (min 4.2) or nudged away.
+- **Blast** (Round 20): follows a reference photo of a fireball: yellow-white core and a shell of real flame tongues (`pushBlastGlows`), ringed by heavy dark smoke
+  billows, thrown debris/embers and pale dust streaks. Sparks are drawn in layers (smoke, then the fireball, then debris) so the fire sits over the smoke.
+- **Thunder** (Round 20): blue-white bolt with thin forks and a bright cloud base, aimed far ahead so the whole bolt is in view; it also happens by day (rarer, fainter);
+  a small jolt with the flash and a bigger shake when the thunder arrives.
+
+## Round 21 - the blast and the lightning are the reference pictures
+
+- `public/fx/boom_full.webp` / `boom_smoke.webp` (the fireball photo, cut out; the smoke-only version stays after the fire fades) and `public/fx/bolt.webp` (the lightning photo as a light mask) are drawn as billboards by `renderer.drawSprite` (`world.ts`: `drawBlastSprites`, `drawBoltSprite`). Flash, shock ring, flying chunks/embers/dust, scorch and the burning site are still procedural.
+- The explosion bursts open in ~0.3 s, the fire fades by ~1.3 s, the smoke hangs and drifts up until ~3.7 s. The bolt stays upright facing the camera, flickers, flips at random; thunder keeps the small jolt and the delayed ground tremble.
+- Sound: explosion = hard crack + deep thump + rolling body and a second echo boom + debris crackle; thunder = sharp crack (duller when far) then a 4-5 s rolling rumble.
+- The photos are third-party stock images: check their licence before you ship them (swap the files in `public/fx/` to change them).
+
+## Round 22
+
+- Bridges: `straightenRoads()` (layout.ts) pulls the road onto the bridge axis over the deck + ramps (+11 m fade back), and `roadCutAt()` (world.ts) cuts the road only under the deck, so tarmac meets the planks square-on at both ends.
+- Thunder happens only at night (`nightK > 0.6`); the strike jolts the camera, and the world keeps shaking (~1.6 s, decaying) when the sound arrives.
+- Blast: a second, smaller fireball sprite bursts a moment after the first; flying chunks are darker (char + dark red, a few orange).
+- Site motion: `components/FxLayer.tsx` (progress line, drifting dust, pointer glow, scroll hint) and the `rv-left / rv-right / rv-rise / rv-pop / ink-flow / btn-shine` classes in `app/globals.css`, used by the section files. All of it is switched off by `prefers-reduced-motion`.
+
+## Round 23
+
+- Bridges/roads: `straightenRoads()` now works along the one road that carries the bridge (arc-length from the nearest vertex), so a nearby hairpin or loop of the same road is never dragged into the bridge approach.
+- Physics (`physics.ts`): ground-glue - a bank, slope or bridge-ramp end no longer throws the buggy into the air (only a real jump or a steep crest at speed does); in-air pitch is gentler.
+- Name letters: fatter, cube-like blocks (stroke 0.58, depth 1.1, heavier); the name's pad is now a no-go zone for crates/cones/balls.
+- Sound: explosion is a deep falling boom (135/82/48 Hz sweeps, 2 s tail); brick = hard knock + a few dry settling clacks.
+
+## Round 24
+
+- Physics: the body now leans WITH side slopes (the terrain roll had the wrong sign - the buggy used to tilt the opposite way on a bank). Launch speed off a ground step is capped (`2 + 0.95*speed`), plus a safety net (NaN, far above/below ground). Stress-tested: no tunnelling through posts/trees at 21 m/s, 164 props stay put when idle and settle after a 16 s ramming run, bridges still drive with 0-3 air frames.
+- Work section: `components/viewMode.ts` is the single portrait rule (width/height < 0.9) shared by `CharacterStage` and `WorkSection`; the cut-out frames in `public/character_cutouts/` were de-fringed (pale halo removed, matte choked ~1 px); `-webkit-backface-visibility` added on the cards.
+
+### Round 25 (Work section — "Built to make an impact")
+- **Card layout bug**: each card is a `<button>`, and a button centres its in-flow content vertically — so the pretend browser bar (three dots + host name) sat across the middle of every card, on top of the title. The bar is now `absolute top-0`.
+- **Character cut-out matte rebuilt** (`public/character_cutouts/frame_080–124.webp`): the old matte had bites in the jeans, shoes and hands, so the card wall showed through him (yellow/purple chunks over the leg). The new matte is derived from the clean studio wall (colour distance to a background plate), keeps small enclosed holes filled, leaves the gap between the legs open, 1 px choked and de-fringed.
+
+### Round 26 (works showcase, bridge roads, sounds)
+- **Works showcase** (`components/world/engine/workboard.ts`, `world.ts` "the works showcase"): the nine sculptures and their overlapping labels are gone. On the works stage there is now one wooden board like the reference video: a big screen (title banner, address pill, little dashboard, tagline, tech chips), a sliding thumbnail list with the chosen project outlined, and two arrow buttons. Click an arrow or a thumbnail to flip (crossfade), click the screen — or press Enter when parked next to it — to open the project. It also flips by itself every 7 s while you are near and not pointing at it. `Renderer.updateDecal` swaps the screen picture without re-creating the texture. `AboutWorld.tsx` passes tagline / url / metric / tech / badge per project.
+- **Bridge roads** (`layout.ts` `straightenRoads`): dead straight over the deck, ramps and 1.2 m beyond; after that the road leaves on a cubic Hermite curve (starts along the bridge axis, ends on the old road with the old heading, 18 m long) instead of the old lateral fade, which kinked wherever the original road was bending. Roads that start/end on the moved stretch (junctions, spurs) follow it, so no stub or gap stays behind.
+- **Sounds**: brick = bright "clack" (click + inharmonic hard-block rings + thud) + a second brick + grit; blast = the old boom plus a soft-clipped (tanh) copy of the low notes so the slam is audible on laptop/phone speakers.
+
+## Round 27 — real sounds, birds, sea, wind
+
+- **Your recordings are the game sounds now** (`public/sfx/`): `brick_hits.wav` (nine knocks cut from the tumble recording, played with a random pick and pitch per hit — light taps use the short ones), `scrape.mp3` (the brick-drag loop; plays while a letter or block slides along the ground, pitch and volume follow its speed, panned and faded by distance), `explosion.mp3` (the blast; the synthesised boom stays underneath at low level for sub-bass) and `thunder.mp3` (far thunder is duller and slightly slower). Buffers load after the first sound unlock; until they arrive, or if a file is missing, the old synthesised sounds play.
+- **Birds**: wingbeat is now fast downstroke / slow upstroke (`flapWave`), wings twist with the stroke, the body rides up and down with each beat, gulls soar on still wings between slow deep beats and swallows flap in bursts. Flight is thrust/lift based: a hard climb-out that levels off as speed builds, banking from the turn itself (tan bank = v·ω/g), a landing flare (nose up, wings wide, braking) and wind drift. New sounds: `audio.flap` (feather whoosh per beat) and `audio.flutter` (startled burst on take-off).
+- **Sea**: the sea mesh is finer and its vertices heave with five crossing swells (exponential-sine crests, deep-water speeds, strength follows the wind), normals follow the same waves, crests break into foam and the surface darkens in gusts. Rivers and ponds keep the calm surface.
+- **Wind and air**: gust-driven leaf rustle, a low wind howl, waves arriving in unequal sets with a crash and a draining fizz; windmill sails and flying birds follow the wind strength.
+- **Roads/bridges**: the bridge now spans the river's whole bend and the road meets both deck ends (all four bridges re-driven both ways in the test).
+- Physics stress test (six full-speed boosted rams through the props): no NaN, nothing under the ground or flung off the island, all 164 props go back to sleep.

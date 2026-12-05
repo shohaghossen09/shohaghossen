@@ -30,14 +30,14 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ progress }) => {
     >
       <div className="w-full flex flex-col lg:flex-row items-center justify-between gap-6">
         {/* Left Flank: Pure Floating Editorial Narrative (Background Completely Removed) */}
-        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center pointer-events-auto bg-transparent border-none shadow-none p-0">
+        <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center rv-left pointer-events-auto bg-transparent border-none shadow-none p-0">
 
           <h2 className="text-xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-stone-950 uppercase leading-[1.1] mb-2 sm:mb-4">
             BEHIND THE WORK
             <span className="block text-stone-700 font-light mt-0.5 sm:mt-1">
               IS A PERSON WHO CARES
             </span>
-            <span className="block text-amber-800 italic font-serif lowercase text-2xl sm:text-4xl">
+            <span className="block text-amber-800 italic font-serif lowercase ink-flow text-2xl sm:text-4xl">
               about the details.
             </span>
           </h2>
@@ -80,7 +80,7 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ progress }) => {
         </div>
 
         {/* Right Flank: Floating Digital Profile Artifacts (Desktop) */}
-        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3.5 items-end pointer-events-auto">
+        <div className="hidden lg:flex w-full max-w-xs xl:max-w-sm flex-col gap-3.5 items-end pointer-events-auto rv-right">
           {/* Card 1: Shohag Hossen's Verified Developer Passport */}
           <div className="w-full glass-card p-4 sm:p-5 rounded-2xl border border-white/75 shadow-xl">
             <div className="flex items-center justify-between border-b border-stone-200/70 pb-2.5 mb-2.5">

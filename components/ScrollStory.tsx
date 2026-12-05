@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { CharacterStage } from "@/components/CharacterStage";
 import { Navbar } from "@/components/Navbar";
+import { FxLayer } from "@/components/FxLayer";
 import { HeroSection } from "@/components/sections/HeroSection";
 import { AboutSection } from "@/components/sections/AboutSection";
 import { ServicesSection } from "@/components/sections/ServicesSection";
@@ -119,6 +120,8 @@ export const ScrollStory: React.FC = () => {
         scrollProgress={scrollProgress}
         reducedMotion={reducedMotion}
       />
+
+      <FxLayer scrollProgress={scrollProgress} reducedMotion={reducedMotion} />
 
       {/* 3. Story Layers (Flanking around the central character with zero occlusion) */}
       <HeroSection

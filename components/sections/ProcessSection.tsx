@@ -37,7 +37,7 @@ export const ProcessSection: React.FC<ProcessSectionProps> = ({ progress }) => {
       style={{ opacity }}
     >
       {/* Mobile View: Active Process Step Card at Bottom */}
-      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto w-full max-w-md mx-auto">
+      <div className="lg:hidden flex flex-col gap-2.5 pointer-events-auto rv-rise w-full max-w-md mx-auto">
         <div className="p-4 rounded-2xl glass-card border border-white/80 shadow-xl">
           <div className="flex items-center justify-between mb-1.5">
             <div className="flex items-center gap-2">
@@ -73,12 +73,12 @@ export const ProcessSection: React.FC<ProcessSectionProps> = ({ progress }) => {
       {/* Desktop View: Flanking Left & Right with 100% Clear Center Corridor */}
       <div className="hidden lg:flex w-full items-center justify-between gap-6">
         {/* Left Flank: Header + Steps 01-03 */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto rv-left">
           <div className="mb-1">
 
             <h2 className="text-xl xl:text-3xl font-extrabold tracking-tight text-stone-950 uppercase leading-tight">
               HOW I TURN IDEAS INTO
-              <span className="block text-amber-800 italic font-serif lowercase text-xl xl:text-2xl">
+              <span className="block text-amber-800 italic font-serif lowercase ink-flow text-xl xl:text-2xl">
                 digital experiences.
               </span>
             </h2>
@@ -143,7 +143,7 @@ export const ProcessSection: React.FC<ProcessSectionProps> = ({ progress }) => {
         </div>
 
         {/* Right Flank: Steps 04-06 + Progress Tracker */}
-        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto items-end">
+        <div className="w-full max-w-sm xl:max-w-md flex flex-col gap-3 pointer-events-auto items-end rv-right">
           {rightSteps.map((step, idx) => {
             const actualIdx = idx + 3;
             const isActive = activeStepIdx === actualIdx;

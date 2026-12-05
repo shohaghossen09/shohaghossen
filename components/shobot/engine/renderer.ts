@@ -233,6 +233,62 @@ void main() {
   gl_FragColor = vec4(vCol * a, a);
 }`;
 
+
+/** fire: every flame is a point sprite whose fragment shader draws a tapering, wobbling tongue (white-yellow core, orange body, dark red rim) */
+const FLAME_VS = `
+attribute vec3 aPos;
+attribute vec3 aNor;
+attribute vec2 aMisc;
+uniform mat4 uMV;
+uniform mat4 uP;
+uniform float uScale;
+uniform float uMax;
+varying float vAge;
+varying float vSeed;
+varying float vHeat;
+varying float vA;
+void main() {
+  vec4 mv = uMV * vec4(aPos, 1.0);
+  gl_Position = uP * mv;
+  float d = max(-mv.z, 0.5);
+  gl_PointSize = clamp(aMisc.x * uScale / d, 2.0, uMax);
+  vAge = aNor.x;
+  vSeed = aNor.y;
+  vHeat = aNor.z;
+  vA = aMisc.y;
+}`;
+
+const FLAME_FS = `
+precision mediump float;
+uniform float uTime;
+varying float vAge;
+varying float vSeed;
+varying float vHeat;
+varying float vA;
+void main() {
+  vec2 p = gl_PointCoord;
+  float y = 1.0 - p.y;
+  float x = (p.x - 0.5) * 2.0;
+  // the tongue leans and licks sideways more towards its tip
+  float sway = sin(uTime * 6.0 + vSeed * 6.283 + y * 4.5) * 0.2 + sin(uTime * 13.0 + vSeed * 17.0 + y * 8.0) * 0.09;
+  x -= sway * y * y * 1.7;
+  // wide belly low down, closing to a point; a ragged edge that moves
+  float w = pow(max(1.0 - y, 0.0), 0.8) * (0.45 + 0.55 * smoothstep(0.0, 0.22, y));
+  w *= 0.62 - 0.2 * vAge;
+  w *= 1.0 + 0.2 * sin(y * 13.0 - uTime * 10.0 + vSeed * 31.0) * y;
+  float d = abs(x) / max(w, 0.001);
+  float body = 1.0 - smoothstep(0.5, 1.0, d);
+  body *= smoothstep(0.0, 0.07, y) * (1.0 - smoothstep(0.78, 1.0, y));
+  // hottest in the middle, low down, and when the tongue is young
+  float heat = (1.0 - d) * (1.1 - y * 0.95) * vHeat + (1.0 - vAge) * 0.18 - y * 0.12;
+  heat = clamp(heat, 0.0, 1.0);
+  vec3 c = mix(vec3(0.5, 0.03, 0.0), vec3(1.0, 0.34, 0.03), smoothstep(0.0, 0.34, heat));
+  c = mix(c, vec3(1.0, 0.74, 0.14), smoothstep(0.3, 0.62, heat));
+  c = mix(c, vec3(1.0, 0.97, 0.82), smoothstep(0.68, 1.0, heat));
+  float a = body * vA;
+  gl_FragColor = vec4(c * a * 1.3, a * 0.7);
+}`;
+
 const DECAL_VS = `
 attribute vec3 aPos;
 attribute vec2 aNor;
@@ -260,6 +316,34 @@ void main() {
 }`;
 
 /** a flat textured quad (sign lettering, labels): premultiplied-alpha texture, fades into the fog with distance */
+const SPRITE_VS = `
+attribute vec3 aPos;
+uniform mat4 uMV; uniform mat4 uP;
+uniform vec3 uC; uniform vec3 uCam; uniform vec2 uSize; uniform vec2 uAnchor;
+uniform float uCyl; uniform float uRot; uniform float uFlip;
+varying vec2 vUv;
+void main(){
+  vec3 toCam = normalize(uCam - uC);
+  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));
+  vec3 up = mix(cross(toCam, right), vec3(0.0, 1.0, 0.0), uCyl);
+  vec2 l = (aPos.xy - uAnchor) * uSize;
+  float cs = cos(uRot), sn = sin(uRot);
+  l = vec2(l.x * cs - l.y * sn, l.x * sn + l.y * cs);
+  vec3 w = uC + right * l.x + up * l.y;
+  gl_Position = uP * uMV * vec4(w, 1.0);
+  vUv = vec2(mix(aPos.x, 1.0 - aPos.x, uFlip), 1.0 - aPos.y);
+}`;
+const SPRITE_FS = `
+precision mediump float;
+uniform sampler2D uTex; uniform vec4 uTint; // rgb tint, a = opacity
+varying vec2 vUv;
+void main(){
+  vec4 c = texture2D(uTex, vUv);
+  gl_FragColor = vec4(c.rgb * uTint.rgb, c.a) * uTint.a;
+}`;
+
+export interface Sprite { tex: WebGLTexture; premult: boolean }
+
 export interface Decal {
   tex: WebGLTexture;
   pos: WebGLBuffer;
@@ -349,6 +433,12 @@ export class Renderer {
   private outline: { prog: WebGLProgram; u: Uniforms };
   private glow: { prog: WebGLProgram; u: Uniforms };
   private glowB: { prog: WebGLProgram; u: Uniforms };
+  private flameP: { prog: WebGLProgram; u: Uniforms } | null = null;
+  private flameBuf: WebGLBuffer | null = null;
+  private flameCap = 0;
+  private spriteP: { prog: WebGLProgram; u: Uniforms } | null = null;
+  private spriteBuf: WebGLBuffer | null = null;
+  private sprites: Sprite[] = [];
   private glowBuf: WebGLBuffer | null = null;
   private glowCap = 0;
   private camStamp = 1;
@@ -715,6 +805,115 @@ export class Renderer {
     gl.disableVertexAttribArray(2);
   }
 
+
+  /**
+   * Draw fire tongues in a single call. `data` holds 8 floats per tongue: x, y, z (the centre of the sprite),
+   * age 0..1, seed, heat 0..1, size (world units: the tongue is about this tall) and alpha.
+   */
+  drawFlames(data: Float32Array, count: number, time: number) {
+    if (!count) return;
+    const gl = this.gl;
+    if (!this.flameP) {
+      try { this.flameP = link(gl, FLAME_VS, FLAME_FS, ["uMV", "uP", "uScale", "uMax", "uTime"]); } catch { return; }
+    }
+    if (!this.flameBuf) this.flameBuf = gl.createBuffer();
+    if (!this.flameBuf) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.flameBuf);
+    if (data.length > this.flameCap) {
+      gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+      this.flameCap = data.length;
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * 8));
+    const g = this.flameP;
+    gl.useProgram(g.prog);
+    gl.uniformMatrix4fv(g.u.uMV, false, this.view);
+    gl.uniformMatrix4fv(g.u.uP, false, this.proj);
+    gl.uniform1f(g.u.uScale, this.proj[5] * 0.5 * this.height * this.dpr);
+    gl.uniform1f(g.u.uMax, this.maxPoint);
+    gl.uniform1f(g.u.uTime, time % 1000);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disableVertexAttribArray(2);
+  }
+
+  /** a picture (with or without alpha) that can be drawn as a camera-facing billboard: explosion, lightning */
+  createSprite(src: TexImageSource, premult: boolean): Sprite | null {
+    const gl = this.gl;
+    try {
+      const tex = gl.createTexture();
+      if (!tex) return null;
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premult);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.activeTexture(gl.TEXTURE0);
+      const sp: Sprite = { tex, premult };
+      this.sprites.push(sp);
+      return sp;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Draw a sprite as a billboard centred (via `ax`,`ay`, 0..1 from the bottom-left of the picture) on a world point.
+   * `cyl` keeps it upright (a bolt) instead of facing the camera fully. Premultiplied pictures blend normally, the others add light.
+   */
+  drawSprite(sp: Sprite, x: number, y: number, z: number, cam: Vec3, w: number, h: number, ax: number, ay: number, opts: { cyl?: boolean; rot?: number; flip?: boolean; alpha?: number; tint?: Vec3 }) {
+    const gl = this.gl;
+    if (!this.spriteP) {
+      try { this.spriteP = link(gl, SPRITE_VS, SPRITE_FS, ["uMV", "uP", "uC", "uCam", "uSize", "uAnchor", "uCyl", "uRot", "uFlip", "uTex", "uTint"]); } catch { return; }
+    }
+    if (!this.spriteBuf) {
+      this.spriteBuf = gl.createBuffer();
+      if (!this.spriteBuf) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0]), gl.STATIC_DRAW);
+    }
+    const g = this.spriteP;
+    gl.useProgram(g.prog);
+    gl.uniformMatrix4fv(g.u.uMV, false, this.view);
+    gl.uniformMatrix4fv(g.u.uP, false, this.proj);
+    gl.uniform3f(g.u.uC, x, y, z);
+    gl.uniform3f(g.u.uCam, cam[0], cam[1], cam[2]);
+    gl.uniform2f(g.u.uSize, w, h);
+    gl.uniform2f(g.u.uAnchor, ax, ay);
+    gl.uniform1f(g.u.uCyl, opts.cyl ? 1 : 0);
+    gl.uniform1f(g.u.uRot, opts.rot ?? 0);
+    gl.uniform1f(g.u.uFlip, opts.flip ? 1 : 0);
+    const t = opts.tint ?? [1, 1, 1];
+    gl.uniform4f(g.u.uTint, t[0], t[1], t[2], opts.alpha ?? 1);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, sp.tex);
+    gl.uniform1i(g.u.uTex, 4);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, sp.premult ? gl.ONE_MINUS_SRC_ALPHA : gl.ONE);
+    gl.depthMask(false);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
   /**
    * Make a decal from a canvas / image (a unit quad in the XY plane, facing +Z, centred on the origin; scale it with the model matrix).
    * `vMax` is how much of the texture height holds the picture (the texture is padded up to a power of two).
@@ -753,6 +952,23 @@ export class Renderer {
       return d;
     } catch {
       return null;
+    }
+  }
+
+  /** put a new picture (same size as before) into an existing decal */
+  updateDecal(d: Decal, src: TexImageSource) {
+    const gl = this.gl;
+    try {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, d.tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.activeTexture(gl.TEXTURE0);
+    } catch {
+      /* keep the old picture */
     }
   }
 
@@ -1015,6 +1231,11 @@ export class Renderer {
       if (this.decalProg) gl.deleteProgram(this.decalProg.prog);
       if (this.glowBuf) gl.deleteBuffer(this.glowBuf);
       gl.deleteProgram(this.glowB.prog);
+      if (this.flameP) gl.deleteProgram(this.flameP.prog);
+      if (this.flameBuf) gl.deleteBuffer(this.flameBuf);
+      if (this.spriteP) gl.deleteProgram(this.spriteP.prog);
+      if (this.spriteBuf) gl.deleteBuffer(this.spriteBuf);
+      for (const sp of this.sprites) gl.deleteTexture(sp.tex);
       if (this.quad) gl.deleteBuffer(this.quad);
       if (this.shadowTex) gl.deleteTexture(this.shadowTex);
       if (this.shadowFbo) gl.deleteFramebuffer(this.shadowFbo);
