@@ -278,3 +278,6 @@ button, a, [role="button"], input, select, textarea {
   .rv-left > *, .rv-right > *, .rv-rise > *, .rv-pop, .rv-left h1 > span, .rv-left h2 > span, .ink-flow, .btn-shine::after, .fx-mote, .fx-hint i::after, .fx-hint span { animation: none !important; }
   .fx-glow, .fx-mote { display: none; }
 }
+
+/* the ink creature is screen-only */
+@media print { .ink-root { display: none !important; } }

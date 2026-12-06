@@ -202,6 +202,28 @@ void main() {
   gl_FragColor = vec4(uCol * a, a);
 }`;
 
+/** rain: thin streaks, each a line whose head (aNor.x = 1) is brighter than its tail (0) */
+const RAIN_VS = `
+attribute vec3 aPos;
+attribute vec3 aNor;
+uniform mat4 uMV;
+uniform mat4 uP;
+varying float vA;
+void main() {
+  vec4 e = uMV * vec4(aPos, 1.0);
+  gl_Position = uP * e;
+  vA = aNor.x * clamp(1.0 - (-e.z - 30.0) / 30.0, 0.0, 1.0); // fade out with distance
+}`;
+const RAIN_FS = `
+precision mediump float;
+uniform vec3 uCol;
+uniform float uAlpha;
+varying float vA;
+void main() {
+  float a = vA * uAlpha;
+  gl_FragColor = vec4(uCol * a, a);
+}`;
+
 /** many glow sprites in one draw call: position, colour, size (world units) and alpha come from a vertex buffer */
 const GLOWB_VS = `
 attribute vec3 aPos;
@@ -440,6 +462,9 @@ export class Renderer {
   private spriteBuf: WebGLBuffer | null = null;
   private sprites: Sprite[] = [];
   private glowBuf: WebGLBuffer | null = null;
+  private rainP: { prog: WebGLProgram; u: Uniforms } | null = null;
+  private rainBuf: WebGLBuffer | null = null;
+  private rainCap = 0;
   private glowCap = 0;
   private camStamp = 1;
   private mainStamp = 0;
@@ -805,6 +830,41 @@ export class Renderer {
     gl.disableVertexAttribArray(2);
   }
 
+
+  /**
+   * Draw rain streaks in a single call. `data` holds 12 floats per streak (two vertices of x, y, z, alpha, 0, 0): tail first (alpha 0), then head (alpha 1).
+   */
+  drawRain(data: Float32Array, count: number, col: Vec3, alpha: number) {
+    if (!count) return;
+    const gl = this.gl;
+    if (!this.rainP) {
+      try { this.rainP = link(gl, RAIN_VS, RAIN_FS, ["uMV", "uP", "uCol", "uAlpha"]); } catch { return; }
+    }
+    if (!this.rainBuf) this.rainBuf = gl.createBuffer();
+    if (!this.rainBuf) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.rainBuf);
+    if (data.length > this.rainCap) {
+      gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+      this.rainCap = data.length;
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * 12));
+    const g = this.rainP;
+    gl.useProgram(g.prog);
+    gl.uniformMatrix4fv(g.u.uMV, false, this.view);
+    gl.uniformMatrix4fv(g.u.uP, false, this.proj);
+    gl.uniform3f(g.u.uCol, col[0], col[1], col[2]);
+    gl.uniform1f(g.u.uAlpha, alpha);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    gl.enableVertexAttribArray(1);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.drawArrays(gl.LINES, 0, count * 2);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
 
   /**
    * Draw fire tongues in a single call. `data` holds 8 floats per tongue: x, y, z (the centre of the sprite),
@@ -1230,6 +1290,7 @@ export class Renderer {
       }
       if (this.decalProg) gl.deleteProgram(this.decalProg.prog);
       if (this.glowBuf) gl.deleteBuffer(this.glowBuf);
+      if (this.rainBuf) gl.deleteBuffer(this.rainBuf);
       gl.deleteProgram(this.glowB.prog);
       if (this.flameP) gl.deleteProgram(this.flameP.prog);
       if (this.flameBuf) gl.deleteBuffer(this.flameBuf);

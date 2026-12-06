@@ -15,7 +15,7 @@ import { composePose, type ClipCtx } from "../../shobot/engine/behaviors";
 import { clamp, damp, fromTRS, mat4, multiply, rotEuler, mat3, type Mat4, type Vec3 } from "../../shobot/engine/math";
 import { createAudio, type BumpKind } from "./audio";
 import {
-  CAR, Terrain, RiverChannel, BANK_OUT, RIVER_DEPTH, bankProfile, bridgeProfile, basinR, basinFrac, newCar, stepCar as stepCarPhysics, carCircle, carVsCircle, carVsProp, carImpulse, carInvMass, carPointVel,
+  CAR, Terrain, RiverChannel, BANK_OUT, RIVER_DEPTH, bankProfile, bridgeProfile, UNDER_CLEAR, UNDER_MARGIN, basinR, basinFrac, newCar, stepCar as stepCarPhysics, carCircle, carVsCircle, carVsProp, carImpulse, carInvMass, carPointVel,
   PROP_DEFS, blastProp, newProp, resetProp, stepProp, supportFor, propPair, propVsCircle, type Prop, type PropEvent, type PropKind,
 } from "./physics";
 import { ISLAND_R, PLAY_R, ROADS, ZONES, ZONE_R, roadClearance, roadNearest, straightenRoads, zonePos, type V2, type WorldPose, type ZoneDef } from "./layout";
@@ -192,6 +192,12 @@ interface StaticGroup {
 interface Circle {
   /** part of a ramp: ignored while the buggy is driving on that ramp */
   ramp?: boolean;
+  /** a bridge rail: ignored while the buggy is below the deck (in the river) */
+  deck?: boolean;
+  /** deck height above this spot (for deck / uw circles) */
+  dh?: number;
+  /** a wall under a bridge: only exists for a buggy below the deck (the bank / bed rising into the planks) */
+  uw?: boolean;
   x: number;
   z: number;
   r: number;
@@ -588,6 +594,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
 
   // ---------------------------------------------------------------------------------------------- scenery helpers
   const taken: { x: number; z: number; r: number }[] = [];
+  /** the run-up and landing strip of each jump (see "jump sites"): nothing is planted or stood in them */
+  const jumpLanes: { x: number; z: number; yaw: number; len: number; hw: number }[] = [];
+  const inLane = (x: number, z: number, r: number) =>
+    jumpLanes.some((q) => {
+      const dx = x - q.x, dz = z - q.z;
+      return Math.abs(dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw)) < q.len / 2 + r && Math.abs(dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw)) < q.hw + r;
+    });
   for (const sg of signs) {
     taken.push({ x: sg.x, z: sg.z, r: 5.2 });
     taken.push({ x: sg.x + Math.sin(sg.yaw) * 4.5, z: sg.z + Math.cos(sg.yaw) * 4.5, r: 3.4 });
@@ -598,6 +611,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     if (d < 11) return false;
     if (distToZone(x, z) < ZONE_R + 1.6 + r) return false;
     if (roadClearance(x, z) < r + 1.4) return false;
+    if (inLane(x, z, r)) return false;
     for (const t of taken) if (Math.hypot(t.x - x, t.z - z) < t.r + r + 0.3) return false;
     return true;
   };
@@ -962,7 +976,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   /** every bridge on the island: the plaza one (built with the plaza) and one for each place the river crosses a road */
   interface BridgeDef { x: number; z: number; yaw: number; width: number; span: number; ramp: number; height: number; y0: number }
   const bridgeDefs: BridgeDef[] = [];
-  const BRIDGE_H = 0.5, BRIDGE_RAMP = 3.0; // a small footbridge-sized hump: bank to bank, not a long viaduct
+  const BRIDGE_H = 1.5, BRIDGE_RAMP = 7.0; // a low arched footbridge: the buggy fits underneath in the river (deck underside ~0.85 m above the water line)
   const sstep = (a: number, b: number, v: number) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
   if (plaza) {
     const { x: PX, z: PZ, R: PR } = plaza;
@@ -1115,6 +1129,118 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   if (river.pts.length) terrain.channel = new RiverChannel(river.pts, R0 - 14, R0 - 4);
   buildRoads();
   for (const q of pondRims) part("mudRim", q.m, false, 0, cutMesh(q.mesh, (x, z) => riverGap(x, z) < 1.5));
+  // ---- jump sites: a big kicker on one bank of the river (or beside a road) aimed across it, with a clear run-up behind and a clear landing on the far side.
+  // Sites come in pairs offset along the water so each bank has its own ramp: take one to fly this side -> that side, then the other to come back.
+  const jumpSites: { x: number; z: number; yaw: number; gap: number; kind: "river" | "road" }[] = [];
+  {
+    const JW = 5.0, JL = 6.4, JH = 3.3;
+    const jumpMat = mat("#ff7a3d", { spec: 0.45, shine: 50, shade: 0.25 });
+    const jumpStripe = mat("#fff6df", { spec: 0.3, shade: 0.1 });
+    const postMat = mat("#ff4d4d", { spec: 0.3, shade: 0.15 });
+    const hitsCollider = (x: number, z: number, pad: number) => colliders.some((cc) => Math.hypot(cc.x - x, cc.z - z) < cc.r + pad);
+    /** open ground: on the island, out of the water, clear of stations and scenery (a road across the run-up or the landing is fine: it is just tarmac to drive over, and the lamps are kept out of the lanes) */
+    const dry = (x: number, z: number, roadOk = true) => Math.hypot(x, z) < PLAY_R - 3 && riverGap(x, z) > 0.5 && terrain.at(x, z) > -0.08 && (roadOk || roadClearance(x, z) > 2.8) && distToZone(x, z) > ZONE_R + 3 && !hitsCollider(x, z, 1.3) && Math.hypot(x, z) > 12;
+    /** one ramp whose tall end sits at the near bank edge (`edge` from the centre line Q), aimed at the far bank (`gap` across, bank edge to bank edge) */
+    const tryLane = (qx: number, qz: number, nx: number, nz: number, s: number, edge: number, gap0: number, inset: number, kind: "river" | "road"): boolean => {
+      let gap = gap0;
+      const fx = -s * nx, fz = -s * nz; // towards the water / the road
+      const cx = qx - fx * (edge - inset + JL / 2), cz = qz - fz * (edge - inset + JL / 2);
+      const yaw = Math.atan2(fx, fz);
+      const lx = fz, lz = -fx; // sideways
+      if (kind === "river") {
+        // measure the real gap along the line of flight (the river bends): from the lip to the first dry ground beyond the water
+        const tx0 = cx + fx * (JL / 2), tz0 = cz + fz * (JL / 2);
+        let wet0 = -1, dry1 = -1;
+        for (let k = 0; k <= 22; k += 0.2) {
+          const g = riverGap(tx0 + fx * k, tz0 + fz * k);
+          if (wet0 < 0 && g < 0) wet0 = k;
+          else if (wet0 >= 0 && g > 0.5) { dry1 = k; break; }
+        }
+        if (wet0 < 0 || dry1 < 0 || dry1 > 6.9) return false;
+        gap = dry1;
+      }
+      // the run-up behind the ramp: long and clear so the buggy can reach speed
+      for (let k = 2; k <= 26; k += 2) for (const o of [-2.4, 0, 2.4]) {
+        if (!dry(cx - fx * (JL / 2 + k) + lx * o, cz - fz * (JL / 2 + k) + lz * o)) return false;
+      }
+      // the ramp itself
+      for (const u of [-JL / 2, 0]) for (const o of [-JW / 2 - 0.8, 0, JW / 2 + 0.8]) if (!dry(cx + fx * u + lx * o, cz + fz * u + lz * o, false)) return false;
+      // the landing: a clear strip on the far side
+      for (let k = gap + 1.2; k <= gap + 10; k += 1.6) for (const o of [-2.4, 0, 2.4]) {
+        const px = cx + fx * (JL / 2 + k) + lx * o, pz = cz + fz * (JL / 2 + k) + lz * o;
+        if (!dry(px, pz)) return false;
+      }
+      // not on top of another jump
+      if (terrain.ramps.some((q) => Math.hypot(q.x - cx, q.z - cz) < 9)) return false;
+      terrain.ramps.push({ x: cx, z: cz, yaw, width: JW, len: JL, height: JH });
+      const xf = TRS(cx, 0, cz, 0, yaw);
+      part("ramp", jumpMat, true, 1, rampMesh(JW, JL, JH), xf);
+      part("rampStripe", jumpStripe, false, 1, stripeMesh(JW, JL, JH), xf);
+      for (const v of [-1.8, -0.6, 0.6, 1.8]) {
+        const u = JL / 2 + 0.5;
+        colliders.push({ x: cx + fx * u + lx * v, z: cz + fz * u + lz * v, r: 0.8, h: JH + 0.1, ramp: true });
+      }
+      // two red marker posts on the far bank show where to land
+      for (const o of [-2.6, 2.6]) {
+        const px = cx + fx * (JL / 2 + gap + 3.2) + lx * o, pz = cz + fz * (JL / 2 + gap + 3.2) + lz * o;
+        part("jumpPost", postMat, true, 1, roundedBox(0.16, 1.5, 0.16, 0.04, 1), TRS(px, 0.75, pz, 0, 0));
+        colliders.push({ x: px, z: pz, r: 0.2, h: 1.5 });
+      }
+      const len = JL + 26 + gap + 11;
+      const mid = (gap + 11 - 26) / 2;
+      jumpLanes.push({ x: cx + fx * mid, z: cz + fz * mid, yaw, len, hw: JW / 2 + 1.4 });
+      jumpSites.push({ x: cx, z: cz, yaw, gap, kind });
+      return true;
+    };
+    const farFromSites = (x: number, z: number, d: number) => jumpSites.every((q) => Math.hypot(q.x - x, q.z - z) > d);
+    // the river: the narrowest straight stretches, away from the bridges
+    const rp = river.pts;
+    let riverSites = 0;
+    const order = rp.map((_, i) => i).sort((a, b) => rp[a].hw - rp[b].hw);
+    for (const i of order) {
+      if (riverSites >= 2) break;
+      if (i < 8 || i > rp.length - 9) continue;
+      const Q = rp[i], A = rp[i - 5], B = rp[i + 5];
+      if (Math.hypot(Q.x, Q.z) > PLAY_R - 22 || Math.hypot(Q.x, Q.z) < 22) continue;
+      if (Q.hw > 3.4) continue;
+      if (!terrain.bridges.every((q) => Math.hypot(q.x - Q.x, q.z - Q.z) > q.span / 2 + q.ramp + 9)) continue;
+      if (!farFromSites(Q.x, Q.z, 45)) continue;
+      let tx = B.x - A.x, tz = B.z - A.z;
+      const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+      // straight: the stretch either side must head the same way
+      const a0 = Math.atan2(Q.x - A.x, Q.z - A.z), a1 = Math.atan2(B.x - Q.x, B.z - Q.z);
+      if (Math.abs(Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0))) > 0.3) continue;
+      const nx = -tz, nz = tx;
+      const off = 4;
+      const qa = { x: Q.x + tx * off, z: Q.z + tz * off }, qb = { x: Q.x - tx * off, z: Q.z - tz * off };
+      const edge = Q.hw + BANK_OUT;
+      const gap = 2 * edge - 0.2;
+      const okA = tryLane(qa.x, qa.z, nx, nz, 1, edge, gap, 0.2, "river");
+      const okB = tryLane(qb.x, qb.z, nx, nz, -1, edge, gap, 0.2, "river");
+      if (okA || okB) riverSites++;
+    }
+    // beside a road: kick off the verge, fly across the tarmac
+    let roadSites = 0;
+    for (const road of ROADS) {
+      if (roadSites >= 2) continue;
+      for (let i = 8; i < road.pts.length - 8 && roadSites < 2; i += 4) {
+        const [qx, qz] = road.pts[i];
+        if (Math.hypot(qx, qz) > PLAY_R - 24 || Math.hypot(qx, qz) < 26) continue;
+        if (!terrain.bridges.every((q) => Math.hypot(q.x - qx, q.z - qz) > q.span / 2 + q.ramp + 18)) continue;
+        if (!farFromSites(qx, qz, 40) || riverGap(qx, qz) < 30) continue;
+        const A = road.pts[i - 6], B = road.pts[i + 6], M = road.pts[i];
+        const a0 = Math.atan2(M[0] - A[0], M[1] - A[1]), a1 = Math.atan2(B[0] - M[0], B[1] - M[1]);
+        if (Math.abs(Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0))) > 0.16) continue;
+        let tx = B[0] - A[0], tz = B[1] - A[1];
+        const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+        const nx = -tz, nz = tx;
+        const edge = road.width / 2 + 0.5, gap = road.width + 1.0;
+        const okA = tryLane(qx + tx * 4, qz + tz * 4, nx, nz, 1, edge, gap, 0, "road");
+        const okB = tryLane(qx - tx * 4, qz - tz * 4, nx, nz, -1, edge, gap, 0, "road");
+        if (okA || okB) roadSites++;
+      }
+    }
+  }
   /** true when something placed at (x, z) with radius r would sit in the water, on a road, a pad, a ramp or the bridge */
   const noGo = (x: number, z: number, r: number, m = 1.2): boolean => {
     if (Math.hypot(x, z) < 6.5 + r + m) return true; // the start roundabout
@@ -1126,6 +1252,12 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const dx = x - q.x, dz = z - q.z;
       const u = dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw), v = dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw);
       if (Math.abs(u) < q.span / 2 + q.ramp + r + 1.2 && Math.abs(v) < q.width / 2 + r + 1.2) return true;
+    }
+    for (const q of jumpLanes) {
+      // the run-up and the landing strip of a jump are kept free of trees, rocks and props
+      const dx = x - q.x, dz = z - q.z;
+      const u = dx * Math.sin(q.yaw) + dz * Math.cos(q.yaw), v = dx * Math.cos(q.yaw) - dz * Math.sin(q.yaw);
+      if (Math.abs(u) < q.len / 2 + r && Math.abs(v) < q.hw + r) return true;
     }
     for (const q of terrain.ramps) {
       // a ramp is a width x len rectangle along (sin yaw, cos yaw): test the point against it, padded
@@ -1423,21 +1555,21 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   const nearZone = (x: number, z: number, m: number) => distToZone(x, z) < ZONE_R + m;
   for (let i = 4; i < nL; i += 22) {
     const [x, z] = sideAt(i, hw0 + 1.7, 1);
-    if (nearZone(x, z, 2.5) || roadClearance(x, z) < 0.9 || Math.hypot(x, z) > PLAY_R - 2) continue;
+    if (nearZone(x, z, 2.5) || roadClearance(x, z) < 0.9 || Math.hypot(x, z) > PLAY_R - 2 || inLane(x, z, 1)) continue;
     dynDefs.push({ kind: "lamp", x, z, yaw: 0 });
     taken.push({ x, z, r: 0.6 });
   }
   for (let k = 0; k < 8; k++) {
     const i = Math.floor(((k + 0.5) / 8) * nL) + 8;
     const [x, z] = sideAt(i, hw0 + 2.6, 1);
-    if (nearZone(x, z, 3) || roadClearance(x, z) < 1.6 || Math.hypot(x, z) > PLAY_R - 3) continue;
+    if (nearZone(x, z, 3) || roadClearance(x, z) < 1.6 || Math.hypot(x, z) > PLAY_R - 3 || inLane(x, z, 1.4)) continue;
     const t = tangentAt(loop, i % nL, true);
     dynDefs.push({ kind: "bench", x, z, yaw: Math.atan2(t[1], -t[0]) });
     taken.push({ x, z, r: 1.4 });
   }
   const pieceOk = (a: V2, b: V2) => {
     const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2;
-    return !nearZone(mx, mz, 3.5) && roadClearance(mx, mz) > 1.6 && Math.hypot(mx, mz) < PLAY_R - 3 && !taken.some((t) => Math.hypot(t.x - mx, t.z - mz) < t.r + 1.5);
+    return !nearZone(mx, mz, 3.5) && !inLane(mx, mz, 1.5) && roadClearance(mx, mz) > 1.6 && Math.hypot(mx, mz) < PLAY_R - 3 && !taken.some((t) => Math.hypot(t.x - mx, t.z - mz) < t.r + 1.5);
   };
   for (let k = 0; k < 7; k++) {
     const i0 = Math.floor(nL * (0.03 + k * 0.14)) + 2;
@@ -1691,11 +1823,28 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
           const u0 = -half + (i * half * 2) / SEG, u1 = u0 + (half * 2) / SEG;
           part("plzBeam", woodC, false, 1, slab(u0, prof(u0) - 0.17, u1, prof(u1) - 0.17, sd * (dz - 0.9) - 0.13, sd * (dz - 0.9) + 0.13, 0.3), xf);
         }
-        for (const u of [-bd.span / 2 + 0.6, 0, bd.span / 2 - 0.6]) {
+        for (const u of [-bd.span / 2 + 0.6, bd.span / 2 - 0.6]) {
           const cyw = Math.cos(bd.yaw), syw = Math.sin(bd.yaw);
           const px0 = bd.x + syw * u + cyw * sd * (dz - 0.9), pz0 = bd.z + cyw * u - syw * sd * (dz - 0.9);
           const top = bd.y0 + prof(u) - 0.2, bot = -1.1;
           part("plzPile", woodC, true, 1, roundedBox(0.34, top - bot, 0.34, 0.08, 1), TRS(px0, (top + bot) / 2, pz0, 0, bd.yaw));
+        }
+      }
+      // under the deck: invisible walls wherever the bank or the bed climbs up into the planks (the buggy needs UNDER_CLEAR of headroom),
+      // so the river is a tunnel the buggy can drive through but never squeeze into the deck
+      if (terrain.channel) {
+        const ch = terrain.channel, cy2 = Math.cos(bd.yaw), sy2 = Math.sin(bd.yaw);
+        for (let u = -half; u <= half + 1e-6; u += 0.6) {
+          for (let v = -dz - 0.4; v <= dz + 1e-6; v += 0.6) {
+            const wx = bd.x + sy2 * u + cy2 * v, wz = bd.z + cy2 * u - sy2 * v;
+            const base = -ch.depth(wx, wz);
+            if (base >= -0.01) continue; // dry ground: the buggy cannot be below the deck here
+            if (base + UNDER_CLEAR > prof(u) - 0.42 - 0.03) colliders.push({ x: wx, z: wz, r: 0.3, h: 3, uw: true, dh: prof(u) });
+          }
+        }
+        // the piles that stand in the water are solid too
+        for (const sd of [-1, 1]) for (const u of [-bd.span / 2 + 0.6, bd.span / 2 - 0.6]) {
+          colliders.push({ x: bd.x + sy2 * u + cy2 * sd * (dz - 0.9), z: bd.z + cy2 * u - sy2 * sd * (dz - 0.9), r: 0.3, h: 3, uw: true, dh: prof(u) });
         }
       }
       // stone thresholds where the deck meets the road, and a taller post at each rail end
@@ -1724,7 +1873,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         const sy = Math.sin(bd.yaw), cy = Math.cos(bd.yaw);
         for (let u = -half; u <= half + 1e-6; u += 0.9) {
           const wx = bd.x + sy * u + cy * zz, wz = bd.z + cy * u - sy * zz;
-          colliders.push({ x: wx, z: wz, r: 0.32, h: bd.y0 + prof(u) + 1.05 });
+          colliders.push({ x: wx, z: wz, r: 0.32, h: bd.y0 + prof(u) + 1.05, deck: true, dh: prof(u) });
         }
       }
     }
@@ -2387,7 +2536,14 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const a = Math.random() * 6.283, o = (7 + Math.random() * 7) * PW;
       emitSpark(b.x, 0.5 + Math.random() * 0.8, b.z, Math.cos(a) * o, 1 + Math.random() * 2, Math.sin(a) * o, 0.55, [0.86, 0.66, 0.46], 0.55, 6, 1.4, 0.45);
     }
-    fireSites.push({ x: b.x, z: b.z, age: 0, life: 1.8 + Math.random() * 0.8, power: power * 0.6 });
+    // the fire: the procedural flame tongues (the same ones as the camp fires) thrown out and up in a big burst, so there are real, flickering flames
+    // moving inside the photographed fireball, and a fire that keeps burning on the ground for several seconds afterwards
+    const nF = lite ? 28 : 70;
+    for (let i = 0; i < nF; i++) {
+      const a = Math.random() * 6.283, o = (0.8 + Math.random() * 5.6) * PW, upv = 2 + Math.random() * 8;
+      emitFlame(b.x + Math.cos(a) * 0.4, 0.4 + Math.random() * 1.0, b.z + Math.sin(a) * 0.4, Math.cos(a) * o, upv, Math.sin(a) * o, (1.0 + Math.random() * 1.8) * PW, 0.7 + Math.random() * 1.0);
+    }
+    fireSites.push({ x: b.x, z: b.z, age: 0, life: 5 + Math.random() * 2.5, power: power * 0.95 });
     impact("blast", 13 * Math.min(1.4, power), b.x, b.z);
     shake = Math.max(shake, 0.5 * Math.min(1, power));
     for (const p of propList) blastProp(p, b.x, b.z, power * 1.5);
@@ -2408,6 +2564,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   };
   const stepBlasts = (dt: number) => {
     for (let i = blasts.length - 1; i >= 0; i--) { blasts[i].age += dt; if (blasts[i].age > 3.8) blasts.splice(i, 1); }
+    // the rising column of flame that feeds the fireball for its first moments
+    for (const bl of blasts) {
+      if (bl.age > 0.85) continue;
+      const k = 1 - bl.age / 0.85, nEm = dt * (lite ? 60 : 130) * k * Math.min(1.3, bl.power);
+      let em = Math.floor(nEm) + (Math.random() < nEm % 1 ? 1 : 0);
+      while (em-- > 0) emitFlame(bl.x + (Math.random() - 0.5) * 1.6, 0.5 + Math.random() * 0.8, bl.z + (Math.random() - 0.5) * 1.6, (Math.random() - 0.5) * 2.6, 3.5 + Math.random() * 7 * k, (Math.random() - 0.5) * 2.6, 1.2 + Math.random() * 1.7, 0.5 + Math.random() * 0.7);
+    }
     for (let i = scorches.length - 1; i >= 0; i--) { scorches[i].age += dt; if (scorches[i].age > 12) scorches.splice(i, 1); }
     for (let i = chain.length - 1; i >= 0; i--) {
       chain[i].t -= dt;
@@ -2420,7 +2583,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   /** the fireball itself: additive glow sprites (a white-hot core, an orange body and a red-brown halo) that swell and die */
   const pushBlastGlows = () => {
     for (const bl of blasts) {
-      const t = bl.age, P = bl.power, fade = Math.max(0, 1 - t / 0.9);
+      const t = bl.age, P = bl.power, fade = Math.max(0, 1 - t / 2.0);
       // the first instant is a white flash, then the heat of the fireball lights up its surroundings
       if (t < 0.12) pushGlow(bl.x, 1.4, bl.z, [1, 1, 0.92], P * (4 + 12 * (t / 0.12)), 0.8 * (1 - t / 0.12));
       pushGlow(bl.x, 2.6 + t * 1.5, bl.z, [1, 0.6, 0.18], P * (6 + 6 * Math.min(1, t * 3)), 0.3 * fade);
@@ -2480,6 +2643,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       if (s.age > (s.life ?? 12)) { shards.splice(i, 1); continue; }
       s.vy -= 22 * dt;
       s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+      // the glowing chunks thrown out by a blast burn as they fly
+      if (s.mat === fireM[0] && s.age < 1.4 && !calm && Math.random() < dt * 16) emitFlame(s.x, s.y, s.z, 0, 0.5, 0, 0.35 + Math.random() * 0.3, 0.3 + Math.random() * 0.2);
       s.a += s.wa * dt; s.b += s.wb * dt; s.c += s.wc * dt;
       const floor = Math.max(s.sx, s.sy, s.sz) * 0.5 + terrain.at(s.x, s.z) * 0.0;
       if (s.y < floor) {
@@ -2543,35 +2708,79 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
   interface BirdSpecies { scale: number; main: string; belly: string | null; wing: string; beak: string; flapHz: number; glide: number; call: number }
   const SPECIES: BirdSpecies[] = [
     { scale: 1.25, main: "#f3f3ef", belly: null, wing: "#c9ced4", beak: "#f2b52c", flapHz: 5.5, glide: 0.8, call: 1 }, // gull
-    { scale: 0.7, main: "#1f3b63", belly: "#f1e4cb", wing: "#1a2e4c", beak: "#2a2a2a", flapHz: 13, glide: 0.3, call: 0 }, // swallow
-    { scale: 0.58, main: "#8a6a49", belly: "#e8803c", wing: "#6a5136", beak: "#3b3128", flapHz: 20, glide: 0, call: 0 }, // robin
-    { scale: 0.58, main: "#7b7f86", belly: "#d9d6cf", wing: "#5d6168", beak: "#3b3128", flapHz: 20, glide: 0, call: 0 }, // dove-grey finch
+    { scale: 0.7, main: "#1f3b63", belly: "#f1e4cb", wing: "#1a2e4c", beak: "#2a2a2a", flapHz: 9.5, glide: 0.3, call: 0 }, // swallow
+    { scale: 0.58, main: "#8a6a49", belly: "#e8803c", wing: "#6a5136", beak: "#3b3128", flapHz: 11, glide: 0.35, call: 0 }, // robin: a readable wingbeat, in bounding bursts with the wings folded in between
+    { scale: 0.58, main: "#7b7f86", belly: "#d9d6cf", wing: "#5d6168", beak: "#3b3128", flapHz: 11.5, glide: 0.35, call: 0 }, // dove-grey finch
   ];
   const birdDark = mat("#16120f", { spec: 0.35, shine: 50 });
-  const wingMesh = (sgn: number) => {
-    const b = new MeshBuilder();
-    b.add(roundedBox(0.56, 0.035, 0.5, 0.016, 1), TRS(sgn * 0.3, 0, -0.04));
-    b.add(roundedBox(0.5, 0.03, 0.36, 0.014, 1), TRS(sgn * 0.78, -0.03, -0.12, 0, sgn * -0.28, sgn * -0.1));
-    b.add(roundedBox(0.2, 0.024, 0.22, 0.01, 1), TRS(sgn * 1.12, -0.07, -0.2, 0, sgn * -0.5, sgn * -0.15));
-    return up(b.done()[0]);
-  };
-  const wingL = wingMesh(-1), wingR = wingMesh(1);
-  // desktop: the wing is two parts joined at the wrist, the hand lagging the arm like a real flap, with separate finger feathers at the tip
-  const armMesh = (sgn: number) => {
-    const b = new MeshBuilder();
-    b.add(roundedBox(0.62, 0.036, 0.5, 0.018, 1), TRS(sgn * 0.31, 0, -0.04));
-    b.add(roundedBox(0.5, 0.02, 0.3, 0.01, 1), TRS(sgn * 0.3, -0.022, -0.26, 0, sgn * -0.08, 0));
-    return up(b.done()[0]);
-  };
-  const handMesh = (sgn: number) => {
-    const b = new MeshBuilder();
-    b.add(roundedBox(0.5, 0.03, 0.36, 0.015, 1), TRS(sgn * 0.25, 0, -0.1, 0, sgn * -0.08));
-    for (let k = 0; k < 4; k++) {
-      b.add(roundedBox(0.34 - k * 0.03, 0.02, 0.085, 0.01, 1), TRS(sgn * (0.62 + k * 0.01), -0.012, -0.02 - k * 0.095, 0, sgn * (-0.1 - k * 0.12), sgn * -0.04));
+  // ---- wings: lofted, tapered, cambered surfaces (not boxes). A wing is an arm (shoulder to wrist, the secondaries) plus a hand (the primary feathers:
+  // separate tapered blades that fan out like fingers). Built per species: gulls long and narrow, swallows swept and pointed, songbirds short and round.
+  interface WingSpec { arm: number; hand: number; c0: number; c1: number; sweep: number; fingers: number; fw: number; spread: number }
+  const WING_SPECS: WingSpec[] = [
+    { arm: 0.66, hand: 0.72, c0: 0.6, c1: 0.4, sweep: 0.05, fingers: 5, fw: 0.125, spread: 0.5 }, // gull
+    { arm: 0.46, hand: 0.78, c0: 0.46, c1: 0.24, sweep: 0.3, fingers: 4, fw: 0.09, spread: 0.28 }, // swallow
+    { arm: 0.42, hand: 0.36, c0: 0.52, c1: 0.4, sweep: 0.06, fingers: 5, fw: 0.12, spread: 0.7 }, // robin
+    { arm: 0.42, hand: 0.36, c0: 0.52, c1: 0.4, sweep: 0.06, fingers: 5, fw: 0.12, spread: 0.7 }, // finch
+  ];
+  /**
+   * one lofted blade along +x (mirrored for sgn = -1): stations from x0 to x1, chord c(x) running back from a leading edge at z = le(x),
+   * a cambered top and a flatter bottom, smooth normals pointing out of the cross-section
+   */
+  const loft = (sgn: number, x0: number, x1: number, le0: number, le1: number, c0: number, c1: number, camber: number, thick: number, n = 5): MeshData => {
+    const K = 5;
+    const pos: number[] = [], nor: number[] = [], idx: number[] = [];
+    const ring = 2 * (K + 1) - 2;
+    for (let i = 0; i <= n; i++) {
+      const u = i / n, x = x0 + (x1 - x0) * u;
+      const le = le0 + (le1 - le0) * u, ch = c0 + (c1 - c0) * Math.pow(u, 1.15);
+      const cb = camber * (1 - 0.7 * u), th = thick * (1 - 0.65 * u);
+      const sec: [number, number][] = [];
+      for (let k = 0; k <= K; k++) { const f = k / K; sec.push([le - ch * f, cb * Math.sin(Math.PI * Math.pow(f, 0.75)) + th * 0.5 * Math.sqrt(Math.max(0, 4 * f * (1 - f))) + 0.004]); }
+      const bot: [number, number][] = [];
+      for (let k = K - 1; k >= 1; k--) { const f = k / K; bot.push([le - ch * f, cb * Math.sin(Math.PI * Math.pow(f, 0.75)) - th * 0.5 * Math.sqrt(Math.max(0, 4 * f * (1 - f))) - 0.004]); }
+      const all = sec.concat(bot);
+      let cy = 0, cz = 0;
+      for (const [z, y] of all) { cy += y; cz += z; }
+      cy /= all.length; cz /= all.length;
+      for (const [z, y] of all) {
+        pos.push(sgn * x, y, z);
+        const ny = (y - cy), nz = (z - cz) * 0.35, l = Math.hypot(ny, nz) || 1;
+        nor.push(0, ny / l, nz / l);
+      }
     }
-    return up(b.done()[0]);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < ring; j++) {
+        const a = i * ring + j, b = i * ring + ((j + 1) % ring), c = (i + 1) * ring + j, d = (i + 1) * ring + ((j + 1) % ring);
+        idx.push(a, b, c, b, d, c);
+      }
+    }
+    const m: MeshData = { pos, nor, idx };
+    fixWinding(m);
+    return m;
   };
-  const armL = armMesh(-1), armR = armMesh(1), handL = handMesh(-1), handR = handMesh(1);
+  const wingParts = (si: number) => {
+    const W = WING_SPECS[si];
+    const mk = (sgn: number) => {
+      // arm: shoulder -> wrist, the leading edge sweeping back a little towards the wrist
+      const arm = new MeshBuilder();
+      arm.add(loft(sgn, 0, W.arm, 0.2, 0.2 - W.sweep * 0.6, W.c0, W.c1, 0.035, 0.034, 6));
+      // hand (origin at the wrist): a short panel and then the primaries fanning out, longest at the front, each tapering to a soft tip
+      const hand = new MeshBuilder();
+      hand.add(loft(sgn, 0, W.hand * 0.42, 0.2 - W.sweep * 0.6, 0.2 - W.sweep, W.c1, W.c1 * 0.8, 0.025, 0.026, 3));
+      for (let k = 0; k < W.fingers; k++) {
+        const f = k / Math.max(1, W.fingers - 1);
+        const len = W.hand * (1 - 0.2 * f) - 0.04;
+        const ang = -(0.06 + f * W.spread * 0.5) - W.sweep * 0.5;
+        const lz = 0.2 - W.sweep * 0.8 - f * W.c1 * 0.55;
+        hand.add(loft(sgn, 0, len - W.hand * 0.3, 0.0, 0.0, W.fw * (1.05 - 0.15 * f), W.fw * 0.45, 0.01, 0.014, 3), TRS(sgn * W.hand * 0.3, -0.004 * k, lz, 0, sgn * ang, sgn * -0.02 * k));
+      }
+      const whole = new MeshBuilder();
+      whole.add(arm.done()[0]);
+      whole.add(hand.done()[0], TRS(sgn * W.arm, 0, 0));
+      return { arm: up(arm.done()[0]), hand: up(hand.done()[0]), whole: up(whole.done()[0]) };
+    };
+    return { L: mk(-1), R: mk(1), armLen: W.arm };
+  };
   const birdShared = (() => {
     const eyes = new MeshBuilder();
     for (const s of [-1, 1]) eyes.add(sphere(0.035, 6, 5), TRS(s * 0.13, 0.27, 0.56));
@@ -2604,7 +2813,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     const belly = new MeshBuilder();
     belly.add(sphere(0.4, 10, 7), TRS(0, -0.14, 0.12, 0, 0, 0, 0.5, 0.42, 0.8));
     return {
-      body: up(body.done()[0]), beak: up(beak.done()[0]), belly: sp.belly ? up(belly.done()[0]) : null,
+      wings: wingParts(si), body: up(body.done()[0]), beak: up(beak.done()[0]), belly: sp.belly ? up(belly.done()[0]) : null,
       mMain: mat(sp.main, { spec: 0.22, shine: 30 }), mBelly: mat(sp.belly ?? sp.main, { spec: 0.2, shine: 30 }),
       mWing: mat(sp.wing, { spec: 0.18, shine: 26 }), mTip: mat(si === 0 ? "#2a2c33" : sp.wing, { spec: 0.18, shine: 26 }), mBeak: mat(sp.beak, { spec: 0.4, shine: 50 }),
     };
@@ -2691,11 +2900,14 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const S = SPECIES[b.sp];
       const flap0 = b.flap;
       if (b.mode === "circle") {
-        b.ang += b.w * dt;
+        // not a perfect circle: speed, radius and the centre of the loop all wander slowly (thermals and gusts), and each bird rises and sinks
+        // on its own rhythm, so a flock drifts apart and together instead of marching round a track
+        b.ang += b.w * (1 + 0.2 * Math.sin(b.ph * 0.17 + b.cx * 0.3) + 0.08 * Math.sin(b.ph * 0.53 + b.cz)) * dt;
         const px = b.x, pz = b.z, py = b.y;
-        b.x = b.cx + Math.cos(b.ang) * b.R;
-        b.z = b.cz + Math.sin(b.ang) * b.R;
-        b.y = b.h + Math.sin(b.ph * 0.4 + b.cx) * b.hv * 1.4;
+        const rr = b.R * (1 + 0.13 * Math.sin(b.ph * 0.11 + b.cz * 0.2) + 0.05 * Math.sin(b.ph * 0.37 + b.cx));
+        b.x = b.cx + 7 * Math.sin(b.ph * 0.045 + b.cz) + Math.cos(b.ang) * rr;
+        b.z = b.cz + 7 * Math.cos(b.ph * 0.04 + b.cx) + Math.sin(b.ang) * rr;
+        b.y = b.h + Math.sin(b.ph * 0.4 + b.cx) * b.hv * 1.4 + Math.sin(b.ph * 0.17 + b.cz) * b.hv * 1.8;
         if (dt > 0 && (px !== 0 || pz !== 0)) {
           const vx = (b.x - px) / dt, vz = (b.z - pz) / dt;
           const ny = Math.atan2(vx, vz);
@@ -2829,20 +3041,25 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const split = !lite && !folded && dx * dx + dz * dz < 3600;
       // the hand follows the arm a fraction of a beat later, and bends further, so the tips whip like real wings
       const lag = split ? (b.mode === "circle" && S.glide > 0.5 && b.flap < 0.5 ? b.flap * 0.8 : 0.2 + 0.95 * Math.sin(b.ph * S.flapHz - 0.85)) : 0;
+      const WP = M.wings;
+      // upstroke: the wing is flexed at the wrist and the hand folds in and back so it slices up through the air (a real bird barely pushes on the way up)
+      const upK = folded ? 0 : Math.max(0, Math.min(1, b.fv / 20)) * b.fb;
       for (const sgn of [-1, 1]) {
-        // wing twist: the leading edge tips down through the downstroke and up on the recovery
-        rotEuler(gemRot, folded ? 0 : Math.max(-0.38, Math.min(0.38, -b.fv * 0.035)), folded ? sgn * -0.04 : 0, sgn * b.flap);
+        const wp = sgn < 0 ? WP.L : WP.R;
+        // wing twist: the leading edge tips down through the downstroke and up on the recovery; the whole wing sweeps forward at the bottom of the
+        // beat and back at the top
+        rotEuler(gemRot, folded ? 0 : Math.max(-0.38, Math.min(0.38, -b.fv * 0.035)), folded ? sgn * -0.04 : sgn * (0.05 + 0.15 * Math.max(-1, Math.min(1, b.flap))), sgn * b.flap);
         fromTRS(wingLocal, [sgn * 0.14, 0.08, 0.12], gemRot, [folded ? 0.45 : 1, 1, folded ? 0.9 : 1]);
         multiply(wingW, birdM, wingLocal);
         if (split) {
-          renderer.draw(sgn < 0 ? armL : armR, wingW, M.mWing);
+          renderer.draw(wp.arm, wingW, M.mWing);
           // the wrist sits at the end of the arm: pivot the hand there
-          rotEuler(gemRot, 0, 0, sgn * (lag - b.flap) * 0.9);
-          fromTRS(wingLocal, [sgn * 0.62, 0, -0.02], gemRot, [1, 1, 1]);
+          rotEuler(gemRot, 0, sgn * 0.32 * upK, sgn * ((lag - b.flap) * 0.9 - 0.5 * upK));
+          fromTRS(wingLocal, [sgn * WP.armLen, 0, -0.02], gemRot, [1 - 0.22 * upK, 1, 1]);
           multiply(wingH, wingW, wingLocal);
-          renderer.draw(sgn < 0 ? handL : handR, wingH, M.mTip);
+          renderer.draw(wp.hand, wingH, M.mTip);
         } else {
-          renderer.draw(sgn < 0 ? wingL : wingR, wingW, M.mWing);
+          renderer.draw(wp.whole, wingW, M.mWing);
         }
       }
     }
@@ -3419,12 +3636,68 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       emitSpark(gx, 0.4, gz, Math.cos(aa) * o, 2 + Math.random() * 6, Math.sin(aa) * o, 0.16, [0.75 + Math.random() * 0.15, 0.85, 1], 0.5 + Math.random() * 0.7, 12);
     }
   };
+  // ---- night showers: now and then, for a minute or so, rain sets in (streaks, a hush of fog, the rain on the leaves), then it clears again
+  let rainK = 0; // 0..1 how hard it is raining right now
+  let rainOn = false;
+  let rainT = 14 + Math.random() * 20; // seconds until the next change
+  const RAIN_N = lite ? 420 : 1100;
+  const rainData = new Float32Array(RAIN_N * 12);
+  const rainSeed = Float32Array.from({ length: RAIN_N * 3 }, () => Math.random());
+  let rainTime = 0, rainRip = 0, rainWasNight = false;
+  const stepRain = (dt: number) => {
+    if (calm) { rainK = Math.max(0, rainK - dt * 0.4); return; }
+    rainT -= dt;
+    const isNight = nightK >= 0.55;
+    if (isNight && !rainWasNight) { rainOn = false; rainT = 8 + Math.random() * 45; } // each night the first shower comes a little while after dark
+    rainWasNight = isNight;
+    if (!isNight) {
+      // morning and evening are dry: a shower that is still on when the light comes back just fades away
+      if (rainOn) { rainOn = false; rainT = 30 + Math.random() * 40; }
+    } else if (rainT <= 0) {
+      rainOn = !rainOn;
+      rainT = rainOn ? 40 + Math.random() * 35 : 75 + Math.random() * 110; // a shower lasts 40-75 s, then 75-185 s of dry night
+    }
+    rainK += ((rainOn ? 1 : 0) - rainK) * Math.min(1, dt * (rainOn ? 0.45 : 0.3));
+    if (rainK < 0.01) { rainK = 0; return; }
+    rainTime += dt;
+    // rings on the river under the drops (near the camera only)
+    rainRip -= dt;
+    if (rainRip <= 0 && nature) {
+      rainRip = 0.18 / (0.3 + rainK);
+      const pts = river.pts, i = Math.floor(Math.random() * pts.length);
+      const q = pts[i];
+      if (Math.hypot(q.x - camX, q.z - camZ) < 34) nature.ripple(q.x + (Math.random() - 0.5) * q.hw, q.z + (Math.random() - 0.5) * q.hw, 0.1 + 0.12 * Math.random());
+    }
+  };
+  const drawRain = () => {
+    if (rainK < 0.02) return;
+    const eye = renderer.eye, W = 46, H = 22, cx = (camX + eye[0]) / 2, cz = (camZ + eye[2]) / 2; // the rain falls round the buggy and the camera between
+    const wx = nature ? nature.wind[0] : 0.5, wz = nature ? nature.wind[1] : 0.3;
+    const sp = 21; // m/s
+    const vx = wx * 2.2, vz = wz * 2.2;
+    const n = Math.floor(RAIN_N * (0.25 + 0.75 * rainK));
+    const base = 0;
+    const len = 0.075; // streak length in seconds of fall: ~1.6 m
+    let o = 0;
+    for (let i = 0; i < n; i++) {
+      const rx = rainSeed[i * 3], rz = rainSeed[i * 3 + 1], ph = rainSeed[i * 3 + 2];
+      // the lattice stays put in the world while the camera moves through it, and wraps round the camera
+      const ff = (ph - (rainTime * sp) / H) % 1;
+      const y = base + H * (ff < 0 ? ff + 1 : ff);
+      const fall = (y - base) / sp; // seconds still to fall: the slant carries the drop sideways meanwhile
+      const px = cx + ((((rx * W - cx) % W) + W) % W) - W / 2 - vx * fall;
+      const pz = cz + ((((rz * W - cz) % W) + W) % W) - W / 2 - vz * fall;
+      rainData[o++] = px - vx * len; rainData[o++] = y + sp * len; rainData[o++] = pz - vz * len; rainData[o++] = 0; rainData[o++] = 0; rainData[o++] = 0;
+      rainData[o++] = px; rainData[o++] = y; rainData[o++] = pz; rainData[o++] = 1; rainData[o++] = 0; rainData[o++] = 0;
+    }
+    renderer.drawRain(rainData, n, [0.8, 0.88, 1.0], 0.95 * (0.45 + 0.55 * rainK));
+  };
   const stepLightning = (dt: number) => {
     if (thunderShake) { thunderShake.t -= dt; if (thunderShake.t <= 0) { if (!calm) { shake = Math.max(shake, thunderShake.amp); rumbleT = 1.6; rumbleAmp = thunderShake.amp; } thunderShake = null; } }
     if (rumbleT > 0) { rumbleT -= dt; if (!calm) shake = Math.max(shake, rumbleAmp * Math.max(0, rumbleT / 1.6) * (0.55 + 0.45 * Math.sin(rumbleT * 38))); }
     if (calm) { bolt = null; boltFlash = Math.max(0, boltFlash - dt * 4); return; }
     boltT -= dt;
-    if (boltT <= 0 && !bolt) { if (nightK > 0.6) { boltT = 7 + Math.random() * 14; strike(); } else boltT = 3; } // thunderstorms only at night
+    if (boltT <= 0 && !bolt) { if (nightK > 0.6) { boltT = rainK > 0.4 ? 4 + Math.random() * 9 : 10 + Math.random() * 18; strike(); } else boltT = 3; } // thunderstorms only at night
     boltFlash = Math.max(0, boltFlash - dt * 3.2);
     if (!bolt) return;
     const b = bolt;
@@ -3613,7 +3886,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     if (foam.length > 150) foam.shift();
     foam.push({ x, z, life: 0, max, size });
   };
-  const wheelInWater = (x: number, z: number) => (ponds.length > 0 && terrain.at(x, z) < POND_Y - 0.02) || (river.pts.length > 0 && terrain.at(x, z) < -0.26);
+  const wheelInWater = (x: number, z: number) => (ponds.length > 0 && terrain.at(x, z, state.y) < POND_Y - 0.02) || (river.pts.length > 0 && terrain.at(x, z, state.y) < -0.26);
   const WX = [-1.18, 1.18, -1.18, 1.18];
   const WZ = [CAR.LF, CAR.LF, -CAR.LR, -CAR.LR];
   const wheelWorld = (i: number, out: [number, number]) => {
@@ -3634,7 +3907,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       const inW = wheelInWater(wp[0], wp[1]);
       if (inW) wWet[i] = 1;
       else if (wWet[i] > 0) wWet[i] = Math.max(0, wWet[i] - moved * 0.06);
-      if (wPok && state.grounded && !inW && moved > 0.004 && terrain.at(wp[0], wp[1]) >= -0.2) {
+      if (wPok && state.grounded && !inW && moved > 0.004 && terrain.at(wp[0], wp[1], state.y) >= -0.2) {
         const slip = i < 2 ? Math.max(state.slipF * 0.8, state.lockSlip * 0.8) : Math.max(state.slipR, state.spinSlip, state.lockSlip, state.handbrake ? 0.6 : 0);
         const press = clamp(0.8 + 0.2 * Math.min(1, slip * 2), 0, 1);
         const w = wWet[i] > 0.04 ? wWet[i] : 0;
@@ -3707,11 +3980,13 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       impact("land", state.landed * 0.9, state.x, state.z);
     }
     // scenery (trees, houses, posts, the backs of ramps)
-    const onRamp = terrain.at(state.x, state.z) > 0.03;
+    const onRamp = terrain.at(state.x, state.z, state.y) > 0.03;
     for (let pass = 0; pass < 2; pass++) {
       for (const sc of colliders) {
         if (Math.abs(sc.x - state.x) > 6 || Math.abs(sc.z - state.z) > 6) continue;
         if (sc.ramp && (onRamp || state.y > 0.35)) continue;
+        if (sc.deck && state.y < (sc.dh as number) - UNDER_MARGIN) continue;
+        if (sc.uw && state.y >= (sc.dh as number) - UNDER_MARGIN) continue;
         const v = carVsCircle(state, sc.x, sc.z, sc.r, sc.h);
         if (v > 2.2 && pass === 0) {
           const dx = state.x - sc.x, dz = state.z - sc.z, d = Math.hypot(dx, dz) || 1;
@@ -4225,6 +4500,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     drawBlastSprites();
     drawBoltSprite();
     renderer.drawGlows(glowData, glowN);
+    drawRain();
     renderer.drawFlames(flameData, flameN, time);
 
     // 7) labels
@@ -4402,8 +4678,8 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
         A.sunCol[i] = KNOW.sunCol[i]; A.skyUp[i] = KNOW.skyUp[i]; A.skyHor[i] = KNOW.skyHor[i];
         A.groundBounce[i] = KNOW.gb[i]; A.fogCol[i] = KNOW.fogCol[i];
       }
-      A.fog = KNOW.fog;
-      A.exposure = KNOW.exp * (1 + 0.9 * boltFlash);
+      A.fog = KNOW.fog * (1 + 1.6 * rainK); // rain thickens the air
+      A.exposure = KNOW.exp * (1 + 0.9 * boltFlash) * (1 - 0.1 * rainK);
       if (boltFlash > 0.02) for (let i = 0; i < 3; i++) { A.skyUp[i] += boltFlash * [0.1, 0.15, 0.36][i]; A.skyHor[i] += boltFlash * [0.1, 0.14, 0.32][i]; }
       A.moon = MOON;
       // the light comes from the sun until the sky is dark, then from the moon
@@ -4469,7 +4745,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       }
     }
     // fireflies: each blinks on its own slow rhythm, with a bright core, a soft halo and a faint green wash on the grass
-    if (!calm) {
+    if (!calm && rainK < 0.35) { // the fireflies shelter from the rain
       for (const f of fireflies) {
         if (!f.init || Math.hypot(f.x, f.z) > PLAY_R) continue;
         const ph = (time / f.per + f.ph) % 1;
@@ -4575,7 +4851,9 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
       slipF: state.slipF, slipR: state.slipR, grass, handbrake: state.handbrake, reversing: state.reversing,
       heaveV: state.heaveV, steer: state.steer,
       night: nightApplied < 0 ? 0 : nightApplied,
-      wind: nature ? Math.hypot(nature.wind[0], nature.wind[1]) : 0.7,
+      hour: (clock / T_CYCLE) * 24,
+      wind: (nature ? Math.hypot(nature.wind[0], nature.wind[1]) : 0.7) * (1 + 0.5 * rainK),
+      rain: rainK,
       water: wet, shore: clamp((Math.hypot(state.x, state.z) - 38) / 16, 0, 1),
     });
     // render between the last two physics states so motion is smooth at any refresh rate
@@ -4591,6 +4869,7 @@ export async function createWorld(opts: WorldOptions): Promise<WorldInstance> {
     stepFrogs(dt);
     stepStars(dt);
     dayNight(dt);
+    stepRain(dt);
     if (renderer.trail) { renderer.trail.follow(state.x, state.z); renderer.trail.update(dt); }
     stepFireflies(dt);
     poseRobot(dt);

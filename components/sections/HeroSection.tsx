@@ -11,6 +11,24 @@ interface HeroSectionProps {
   onOpenFeedback?: () => void;
 }
 
+/** the big headline */
+const Headline: React.FC = () => {
+  return (
+    <h1 className="text-2xl sm:text-4xl lg:text-5xl xl:text-[54px] font-extrabold tracking-tight text-stone-950 uppercase leading-[1.06] mb-2 sm:mb-4">
+      CRAFTING DIGITAL EXPERIENCES
+      <span className="block text-stone-700 font-light mt-0.5 sm:mt-1">
+        THAT HELP AMBITIOUS BRANDS
+      </span>
+      <span className="block text-stone-900 mt-0.5 sm:mt-1">
+        STAND OUT, SCALE
+      </span>
+      <span className="block text-amber-900 italic font-serif lowercase ink-flow text-3xl sm:text-4xl xl:text-5xl">
+        &amp; succeed.
+      </span>
+    </h1>
+  );
+};
+
 export const HeroSection: React.FC<HeroSectionProps> = ({
   progress,
   onViewWork,
@@ -35,18 +53,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         {/* Left Flank: Pure Editorial Floating Typography (Card Background Completely Removed) */}
         <div className="w-full max-w-sm sm:max-w-md xl:max-w-lg flex flex-col justify-center rv-left pointer-events-auto bg-transparent border-none shadow-none p-0">
           {/* Primary Editorial Headline */}
-          <h1 className="text-2xl sm:text-4xl lg:text-5xl xl:text-[54px] font-extrabold tracking-tight text-stone-950 uppercase leading-[1.06] mb-2 sm:mb-4">
-            CRAFTING DIGITAL EXPERIENCES
-            <span className="block text-stone-700 font-light mt-0.5 sm:mt-1">
-              THAT HELP AMBITIOUS BRANDS
-            </span>
-            <span className="block text-stone-900 mt-0.5 sm:mt-1">
-              STAND OUT, SCALE
-            </span>
-            <span className="block text-amber-900 italic font-serif lowercase ink-flow text-3xl sm:text-4xl xl:text-5xl">
-              &amp; succeed.
-            </span>
-          </h1>
+          <Headline />
 
           {/* Benefit Supporting Subtitle */}
           <p className="text-xs sm:text-sm text-stone-800 leading-relaxed mb-4 sm:mb-6 font-normal max-w-md">

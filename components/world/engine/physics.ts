@@ -52,6 +52,11 @@ export const bridgeProfile = (b: { span: number; ramp: number; height: number },
   return b.height * 0.5 * (1 + Math.cos((Math.PI * e) / b.ramp));
 };
 
+/** a body this far below a deck's top is under it, not on it */
+export const UNDER_MARGIN = 0.5;
+/** headroom the buggy needs under a bridge (underside of the deck = top - 0.42) */
+export const UNDER_CLEAR = 1.35;
+
 /** a pond basin: the ground dips below the meadow inside an irregular outline */
 export interface Basin { x: number; z: number; r: number; a: number; b: number; d: number }
 /** outline radius of a pond in direction th (the same formula the mesh and the turf cut-out use) */
@@ -128,7 +133,24 @@ export class Terrain {
   ramps: Ramp[] = [];
   bridges: Bridge[] = [];
   basins: Basin[] = [];
-  at(x: number, z: number): number {
+  /** true when (x, z) lies under a bridge deck and a body at height `y` is below it (so the deck is a roof, not a floor) */
+  under(x: number, z: number, y: number): boolean {
+    for (const b of this.bridges) {
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx) > b.span / 2 + b.ramp + b.width || Math.abs(dz) > b.span / 2 + b.ramp + b.width) continue;
+      const s = Math.sin(b.yaw), c = Math.cos(b.yaw);
+      const u = dx * s + dz * c, v = dx * c - dz * s;
+      const edge = clamp((b.width / 2 + 0.5 - Math.abs(v)) / 0.5, 0, 1);
+      if (edge <= 0) continue;
+      if (y < bridgeProfile(b, Math.abs(u)) * edge - UNDER_MARGIN) return true;
+    }
+    return false;
+  }
+  /**
+   * Ground height at (x, z). With `ref` (the height of something that is moving about, e.g. the buggy's body) a bridge deck whose top is more than
+   * half a metre above it is not ground: the thing is underneath (in the river, under the planks), so the bed of the river is returned instead.
+   */
+  at(x: number, z: number, ref?: number): number {
     let best = 0;
     for (const b of this.bridges) {
       const dx = x - b.x, dz = z - b.z;
@@ -139,6 +161,7 @@ export class Terrain {
       const edge = clamp((b.width / 2 + 0.5 - Math.abs(v)) / 0.5, 0, 1);
       if (edge <= 0) continue;
       const h = bridgeProfile(b, Math.abs(u)) * edge;
+      if (ref !== undefined && ref < h - UNDER_MARGIN) continue;
       if (h > best) best = h;
     }
     for (const r of this.ramps) {
@@ -400,10 +423,10 @@ export function stepCar(c: CarState, inp: CarInput, dt: number, T: Terrain, grip
 
   // ---- vertical: ride the terrain, leave it at the end of a ramp --------------------------------------------
   const sinH = Math.sin(c.h), cosH = Math.cos(c.h);
-  const gFront = T.at(c.x + sinH * LF, c.z + cosH * LF);
-  const gRear = T.at(c.x - sinH * LR, c.z - cosH * LR);
-  const gLeft = T.at(c.x + cosH * 1.2, c.z - sinH * 1.2);
-  const gRight = T.at(c.x - cosH * 1.2, c.z + sinH * 1.2);
+  const gFront = T.at(c.x + sinH * LF, c.z + cosH * LF, c.y);
+  const gRear = T.at(c.x - sinH * LR, c.z - cosH * LR, c.y);
+  const gLeft = T.at(c.x + cosH * 1.2, c.z - sinH * 1.2, c.y);
+  const gRight = T.at(c.x - cosH * 1.2, c.z + sinH * 1.2, c.y);
   const gy = (gFront + gRear) / 2;
   const prevGy = c.gy;
   c.gy = gy;

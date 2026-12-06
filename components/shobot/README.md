@@ -301,3 +301,86 @@ Measured with a software renderer (relative frame cost): grass ~45%, surface sha
 - **Wind and air**: gust-driven leaf rustle, a low wind howl, waves arriving in unequal sets with a crash and a draining fizz; windmill sails and flying birds follow the wind strength.
 - **Roads/bridges**: the bridge now spans the river's whole bend and the road meets both deck ends (all four bridges re-driven both ways in the test).
 - Physics stress test (six full-speed boosted rams through the props): no NaN, nothing under the ground or flung off the island, all 164 props go back to sleep.
+
+## Round 28 — night showers, jump ramps
+
+- **Rain, for a little while only**: each night the first shower starts 8–53 s after dark and lasts 40–75 s, then there are 75–185 s of dry night before the next one; mornings and evenings stay dry (a shower still falling at dawn just fades). While it rains: thin rain streaks fall round the buggy (`renderer.drawRain`, one draw call, slanted by the wind), the fog thickens and the light dims slightly, rings spread on the river, the fireflies go to ground, lightning comes more often, and the audio gets a rain hiss plus drop patter (`audio.update` takes `rain`).
+- **Jump ramps** (`jump sites` block in `world.ts`): a big kicker (5 × 6.4 m, 3.3 m high) on one bank of the river, or beside a road, aimed across it, with 26 m of clear run-up behind and a clear landing strip with two red marker posts on the far side. Four were found on the island (2 river, 2 road). The river gap is measured along the line of flight and must be ≤ 6.9 m. The run-up and landing strips (`jumpLanes`) are kept free of trees, lamps, benches and fences. Tested: the buggy clears the gap and lands on dry ground at 16, 18 and 21 m/s.
+
+## Round 29 – Ink creature over the whole site
+
+`components/InkCreature.tsx`, mounted once in `app/layout.tsx` (so it is on every page except `/about`, the game).
+
+- A liquid ink tadpole swims after the cursor (wanders by itself when idle; follows touch drags on phones). Body = 12-joint chain with a travelling swim wave and a swell that rolls down it, 3 drops, and a wake of puddles that swell and sink like ripples.
+- Real page content is shown in negative inside its body, not a copy: a fixed ~900x700 box follows the creature with `backdrop-filter: invert(1) grayscale() brightness() contrast()` (text goes white, cards go dark, the home-page 3D character turns into a pale x-ray "skeleton"), plus a second layer with flowing coloured water (canvas, `mix-blend-mode: screen`) so the dark ground becomes colour. Both layers share one SVG circle clip-path.
+- The colour bands are anchored to the page and roll like waves; they breathe between inky and full colour about every 20 s.
+- `pointer-events: none`; hidden for `prefers-reduced-motion`, in print, on `/about`, and where `backdrop-filter` is unsupported.
+- Tweak: `SEG, SUB, DROPS, PUD, BW, BH` at the top, filter strings and `COLS` in the file.
+- Verified only by bundling the real hero with esbuild in headless Chromium (60 fps); `next build` was not run (no node_modules here). The hero headline clone from the first version was removed.
+
+## Round 30 – Louder mix + animal sounds (game)
+
+**Loudness.** Measured offline in headless Chromium (analyser on the output): idle ambience was about -30 dBFS RMS and driving about -28 dBFS, while explosions peaked near 0, so everything but the bangs was far too quiet. `audio.ts` `build()` now has proper gain staging: master 2.0, soft compressor (-22 dB, 3:1, 24 dB knee), make-up 1.0, then a brick-wall limiter at -2 dB so blasts and thunder cannot clip. Now idle is about -20 dBFS, driving about -18, brick hits and blasts still punch, thunder is limited at ~0 dB. To change the overall volume, edit `MASTER` / `MAKEUP` at the top of the audio engine.
+
+**Animals** (`animalCall`, `voice()` in `audio.ts`, scheduled in `update()` from the new `EngineState.hour`; all quiet in heavy rain, placed at a random side and distance, duller when far):
+- Rooster crow ("cock-a-doodle-doo"), 04:30-09:50, every 9-24 s; 40% of the time a second rooster answers. The game opens at ~07:55, so the first crow comes about 3.5 s after the sound unlocks.
+- Cow moo, 08:00-17:00 by day.
+- Dog woofs, from 17:00 and through the night.
+- Fox (night): the hoarse scream or a run of yaps, every 18-44 s.
+- Owl hoot ("hoo, hoo-hooo") at night, every 11-26 s.
+- Far wolf howl in the deep of the night (rare, 55-120 s).
+`audio.animal(kind, pan, near, pitch)` plays any of them on demand (0 rooster, 1 fox scream, 2 fox bark, 3 owl, 4 dog, 5 cow, 6 wolf).
+Sounds are synthesised (formant-filtered oscillators), so there are no new files; they could be swapped for recordings in `public/sfx` the same way as the brick and thunder samples.
+Checked: level and spectrogram of each call, and that the scheduler fires roosters in the morning and fox/owl at night. I cannot listen here, so the realism is by spectrogram only.
+
+## Round 31 – Sound that survives, blasts you can hear, better bird flight
+
+**Why the sound seemed dead.** Measured with an analyser on the output: (1) the mix was dominated by sub-bass (below ~150 Hz: engine, blasts, thunder) that laptop and phone speakers cannot play, and that sub-bass also ate the compressor/limiter headroom, so the audible 250 Hz-5 kHz part was 10-20 dB quieter than it looked; a blast measured -12 dB in the bass and only -20 dB in the range people hear. (2) Nothing recovered the Web Audio graph if the browser dropped it (suspended/interrupted context after a tab switch or device change, a NaN latched in a filter): every sound just stayed gone until reload.
+
+Fixes in `components/world/engine/audio.ts`:
+- Master chain: high-pass 65 Hz, -4 dB low shelf at 170 Hz, +4 dB presence at 2.2 kHz *before* the dynamics, then gentler compressor (-16 dB, 2:1), make-up gain, brick-wall limiter, 0.85 output trim (peaks stay under 0 dBFS). `MASTER`, `MAKEUP` at the top set the overall volume. Mid-range level is about 6-7 dB higher than in Round 30.
+- Blasts: routed on their own `bangBus` that bypasses the ducker, with a mid-range layer (150-1200 Hz noise and tones) so they are heard on small speakers, and a sidechain-style duck (`duckFor`) that pulls engine, wind and music down to 36 % for about half a second then back over ~1.8 s. Thunder ducks lightly. Explosions are never quieter than 60 % of full strength, wherever they are.
+- Watchdog in `update()`: if the context is not running while the tab is visible it calls `resume()` every second; it also resumes on any tap / key press / touch; a tap on the final output detects NaN or 4 s of digital silence (the engine and wind never stop) and rebuilds the whole graph (`heal()`, at most 4 times per session). Tested by cutting the output node in a running game: sound came back on a fresh context.
+- Not reproduced in headless Chromium: 40 blasts in a row with no cut-out and no NaN. So the watchdog covers the likely real-device causes, but I could not confirm which one you hit.
+
+**Birds** (`world.ts`):
+- Wings are now lofted, tapered, cambered surfaces instead of boxes, with separate primary feathers fanning out at the tip, per species: long narrow gull wings, swept pointed swallow wings, short round songbird wings (`WING_SPECS`, `loft()`, `wingParts()`).
+- Flapping: the wings sweep forward at the bottom of the beat and back at the top, and the hand flexes and folds in on the upstroke (`upK`).
+- Circling flocks no longer follow a perfect track: speed, radius, loop centre and height wander slowly and differently for every bird.
+
+## Round 32 – Your animal / wing recordings in the game
+
+Ten recordings were cut, de-noised where needed (wolf_2 and owl_2), converted to mono mp3 and peak-normalised to about -3 dBFS, giving 13 clips in `public/sfx/` (about 390 KB together). `audio.ts` loads them next to the earlier samples (`lib`, `loadSamples`); the synthesised voices from Round 30 stay as a fallback if a file fails to load.
+
+| Your file | Clip(s) in `public/sfx` | Used for |
+|---|---|---|
+| bird-wings.mp3 | `wing_flap1.mp3`, `wing_flap2.mp3`, `wing_flap3.mp3` (single wingbeats) and `wings_flutter.mp3` (takeoff clatter) | every wingbeat of a nearby bird (random beat, slightly detuned); birds bursting up when the car comes close |
+| bird-chipping.mp3 | `birds_chorus.mp3` (12 s seamless loop, equal-power crossfade at the seam) | dawn-chorus bed under the whole day: loudest 04:30-10:00, quieter later, faded out at night and in rain |
+| wolf.mp3, wolf_2.mp3 | `wolf1.mp3`, `wolf2.mp3` | far wolf howl in the deep of the night (random of the two) |
+| owl.mp3, owl_2.mp3 | `owl1.mp3`, `owl2.mp3` | night owl calls (random of the two) |
+| rubah.mp3 | `fox.mp3` | fox call at night (both the "scream" and "bark" slots) |
+| dog.mp3 | `dog.mp3` | distant dog from evening into the night |
+| rooster.mp3 | `rooster.mp3` | morning rooster crow (04:30-09:50), with the answering rooster detuned |
+| cow.mp3 | `cow.mp3` | cow by day |
+
+Each call is still placed at a random side and distance (low-passed when far) and detuned +/-20 %. Playback gains are in `animalCall`, `flap`, `flutter` and the chorus level in `update()`. Measured through the whole master chain: all of them peak between -0.4 and -1.5 dBFS with no clipping.
+
+## Round 33 – Thinner sound mix, flame blasts, calmer small-bird wingbeat
+
+**Density.** The mix had become crowded: a real chorus loop under everything, the old synthesised chirps on top, a wingbeat sound for every wingbeat of every nearby bird (up to 14 a second), and animals calling every 10-25 s, sometimes on top of each other. In `audio.ts`:
+- wingbeat sounds: at most one every 0.17 s, none for birds that are far away, softer;
+- synthesised chirps: while the recorded chorus is loaded only about 1 in 3 gets through, never closer than 1.6 s apart;
+- chorus bed: 0.34 -> 0.22 and it swells and fades slowly instead of sitting at one level;
+- animals: calls roughly 1.7x rarer and a 6 s gap after any call so two animals never overlap; recorded animals 0.72 -> 0.55 gain;
+- idle level is now about -22 dBFS in the audible range (was about -18 with everything on).
+- blasts: the recording is high-passed at 150 Hz and the mid-range layers are louder, so the bang is not mostly bass; ambience ducks to 30 % while it rings.
+
+**Blast flame** (`world.ts`, `explode()`, `stepBlasts()`, `stepShards()`): the procedural flame tongues used by the campfires are now thrown out of every blast (70 tongues, 28 in lite mode), a rising column of flame feeds the fireball for its first 0.85 s, glowing chunks trail small flames as they fly, the heat glow lasts about 2 s and the fire left on the ground burns for 5-7.5 s (was about 2 s). The photographed fireball and smoke are unchanged underneath.
+
+**Small birds.** Robin and finch wingbeat 20 Hz -> 11 Hz (20 Hz is a blur at 60 fps) and they now flap in bursts with the wings folded in between; swallow 13 -> 9.5 Hz.
+
+## Round 34 — drive under the bridges
+- Bridges are now low arches (`BRIDGE_H` 1.5, `BRIDGE_RAMP` 7) so the buggy fits in the river beneath the deck.
+- `Terrain.at(x, z, ref?)`: with a body height `ref`, a deck more than `UNDER_MARGIN` (0.5 m) above it is a roof, not a floor, so the river bed is the ground; `Terrain.under()` tells the same.
+- Colliders: rails (`deck`) only collide with a buggy on the deck; invisible walls (`uw`, placed where bank/bed leaves < `UNDER_CLEAR` headroom) and the end piles only exist for a buggy below the deck. Middle pile removed.
+- Splash / wake / ripples under the bridge use `terrain.at(x, z, state.y)`.

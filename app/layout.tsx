@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ShobotHost } from "@/components/shobot/ShobotHost";
+import { InkCreature } from "@/components/InkCreature";
 
 // no maximumScale: visitors must be able to pinch-zoom (accessibility); the game page blocks gestures itself
 export const viewport: Viewport = {
@@ -37,6 +38,7 @@ export default function RootLayout({
       <body className="min-h-screen bg-[#b5aaa0] text-stone-900 overflow-x-hidden font-sans">
         {children}
         <ShobotHost />
+        <InkCreature />
       </body>
     </html>
   );
