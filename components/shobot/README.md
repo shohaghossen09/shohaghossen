@@ -384,3 +384,6 @@ Each call is still placed at a random side and distance (low-passed when far) an
 - `Terrain.at(x, z, ref?)`: with a body height `ref`, a deck more than `UNDER_MARGIN` (0.5 m) above it is a roof, not a floor, so the river bed is the ground; `Terrain.under()` tells the same.
 - Colliders: rails (`deck`) only collide with a buggy on the deck; invisible walls (`uw`, placed where bank/bed leaves < `UNDER_CLEAR` headroom) and the end piles only exist for a buggy below the deck. Middle pile removed.
 - Splash / wake / ripples under the bridge use `terrain.at(x, z, state.y)`.
+
+## Round 35 — SEO / AEO / GEO
+See `/SEO.md`. New: `utils/seo.ts` (single source for URL, titles, JSON-LD, FAQ), `utils/llms.ts`, `components/seo/*`, `app/sitemap.ts`, `app/robots.ts`, `app/manifest.ts`, `app/llms.txt/route.ts`, `app/llms-full.txt/route.ts`, `public/og.png`, new icons. `/work` and `/cv` moved into `WorkClient.tsx` / `CvClient.tsx` behind server `page.tsx` wrappers. Hero `<h1>` gained a screen-reader prefix with the name.

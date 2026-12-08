@@ -15,6 +15,7 @@ interface HeroSectionProps {
 const Headline: React.FC = () => {
   return (
     <h1 className="text-2xl sm:text-4xl lg:text-5xl xl:text-[54px] font-extrabold tracking-tight text-stone-950 uppercase leading-[1.06] mb-2 sm:mb-4">
+      <span className="sr-only">Shohag Hossen, full-stack developer in Dhaka, Bangladesh: </span>
       CRAFTING DIGITAL EXPERIENCES
       <span className="block text-stone-700 font-light mt-0.5 sm:mt-1">
         THAT HELP AMBITIOUS BRANDS

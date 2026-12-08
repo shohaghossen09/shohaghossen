@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { ShobotHost } from "@/components/shobot/ShobotHost";
 import { InkCreature } from "@/components/InkCreature";
+import { HOME, NAME, NAME_VARIANTS, OG_IMAGE, SITE_URL } from "@/utils/seo";
 
 // no maximumScale: visitors must be able to pinch-zoom (accessibility); the game page blocks gestures itself
 export const viewport: Viewport = {
@@ -12,20 +13,34 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Shohag Hossen — Full-Stack Developer & Technical Team Lead",
-  description:
-    "A continuous cinematic scroll-driven portfolio. Discover, plan, and build digital experiences that help businesses get noticed, trusted, and chosen.",
+  metadataBase: new URL(SITE_URL),
+  title: { default: HOME.title, template: `%s | ${NAME}` },
+  description: HOME.description,
+  applicationName: NAME,
+  authors: [{ name: NAME, url: SITE_URL }],
+  creator: NAME,
+  publisher: NAME,
+  category: "technology",
   keywords: [
-    "Shohag Hossen",
-    "Full-Stack Developer",
-    "Technical Team Lead",
-    "Portfolio",
-    "Next.js",
-    "GSAP",
-    "Scroll Animation",
-    "Interactive Web",
+    "Shohag Hossen", "Shohag Hossen developer", "Shohag Hossen portfolio", ...NAME_VARIANTS,
+    "full-stack developer Dhaka", "full-stack developer Bangladesh", "web developer Dhaka", "freelance web developer Bangladesh",
+    "technical team lead", "React developer", "Next.js developer", "Node.js developer", "Laravel developer", "Flutter developer",
   ],
-  authors: [{ name: "Shohag Hossen" }],
+  alternates: { canonical: SITE_URL },
+  openGraph: {
+    type: "website", url: SITE_URL, siteName: NAME, locale: "en_US", title: HOME.title, description: HOME.description, images: [OG_IMAGE],
+  },
+  twitter: { card: "summary_large_image", title: HOME.title, description: HOME.description, images: [{ url: OG_IMAGE.url, alt: OG_IMAGE.alt, width: OG_IMAGE.width, height: OG_IMAGE.height }] },
+  robots: {
+    index: true, follow: true,
+    googleBot: { index: true, follow: true, "max-image-preview": "large", "max-snippet": -1, "max-video-preview": -1 },
+  },
+  formatDetection: { telephone: false, email: false, address: false },
+  verification: {
+    google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || undefined,
+    other: process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION ? { "msvalidate.01": process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION } : undefined,
+  },
+  other: { "ai-content-url": `${SITE_URL}/llms.txt` },
 };
 
 export default function RootLayout({

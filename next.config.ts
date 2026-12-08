@@ -49,6 +49,12 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },
+      // files that other sites, search engines and chat apps must be able to load and show (link previews, favicons, AI crawlers)
+      ...["/og.png", "/icon-192.png", "/icon-512.png", "/icon.png", "/apple-icon.png", "/favicon.ico", "/manifest.webmanifest", "/llms.txt", "/llms-full.txt", "/robots.txt", "/sitemap.xml"].map((source) => ({
+        source,
+        headers: [{ key: "Cross-Origin-Resource-Policy", value: "cross-origin" }],
+      })),
+      { source: "/og.png", headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }] },
       // the API is never cached
       { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "no-store, max-age=0" }] },
       // big static assets (3D models, frames): cache a day, revalidate in the background (faster repeat visits on mobile data)
